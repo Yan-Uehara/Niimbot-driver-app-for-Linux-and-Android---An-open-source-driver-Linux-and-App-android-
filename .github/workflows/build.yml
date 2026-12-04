@@ -14,12 +14,21 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-            - name: Extract source code
-        run: unzip -o niimbot-b1-android-studio-1.0.0-alpha.zip
+      - name: Extract source code
+        run: |
+          unzip -o niimbot-b1-android-studio-1.0.0-alpha.zip
 
       - name: Patch Java compilation error
+        shell: bash
         run: |
-          sed -i 's/else scan();/else MainActivity.this.scan();/' b1-android/app/src/main/java/com/uehara/b1/MainActivity.java
+          FILE="b1-android/app/src/main/java/com/uehara/b1/MainActivity.java"
+
+          sed -i \
+            's/else scan();/else MainActivity.this.scan();/' \
+            "$FILE"
+
+          grep -nF 'MainActivity.this.scan();' "$FILE"
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -41,6 +50,7 @@ jobs:
             unzip -q /tmp/android-tools.zip -d /tmp/android-tools
 
             mkdir -p "$SDK/cmdline-tools/latest"
+
             cp -a /tmp/android-tools/cmdline-tools/. \
               "$SDK/cmdline-tools/latest/"
 
@@ -52,6 +62,7 @@ jobs:
 
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
           dirname "$MANAGER" >> "$GITHUB_PATH"
 
           set +o pipefail
@@ -75,7 +86,8 @@ jobs:
         run: gradle --no-daemon assembleDebug
         working-directory: b1-android
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
           name: NIIMBOT-B1-APK
           path: b1-android/app/build/outputs/apk/debug/app-debug.apk
