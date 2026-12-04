@@ -1,0 +1,45 @@
+name: Build NIIMBOT Android APK
+
+on:
+  workflow_dispatch:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Extract source code
+        run: unzip -o niimbot-b1-android-studio-1.0.0-alpha.zip
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.9'
+
+      - name: Run driver tests
+        run: bash tests/run.sh
+        working-directory: b1-android
+
+      - name: Compile APK
+        run: gradle --no-daemon assembleDebug
+        working-directory: b1-android
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NIIMBOT-B1-APK
+          path: b1-android/app/build/outputs/apk/debug/app-debug.apk
+          
