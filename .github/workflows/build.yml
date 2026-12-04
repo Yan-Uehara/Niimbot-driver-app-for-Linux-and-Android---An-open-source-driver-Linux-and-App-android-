@@ -14,9 +14,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Extract source code
+            - name: Extract source code
         run: unzip -o niimbot-b1-android-studio-1.0.0-alpha.zip
 
+      - name: Patch Java compilation error
+        run: |
+          sed -i 's/else scan();/else MainActivity.this.scan();/' b1-android/app/src/main/java/com/uehara/b1/MainActivity.java
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
