@@ -1,4 +1,4 @@
-name: Build NIIMBOT Android APK
+name: Build and Publish NIIMBOT APK
 
 on:
   workflow_dispatch:
@@ -6,10 +6,15 @@ on:
     branches: [Android-app]
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: niimbot-apk-publish
+  cancel-in-progress: true
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/Android-app'
     runs-on: ubuntu-24.04
 
     steps:
@@ -25,25 +30,36 @@ jobs:
         run: |
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}"
           mkdir -p "$SDK"
+
           MANAGER=$(find -L "$SDK" -type f -name sdkmanager -print -quit)
+
           if [ -z "$MANAGER" ]; then
             curl -fL --retry 3 \
               https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip \
               -o /tmp/android-tools.zip
+
             unzip -q /tmp/android-tools.zip -d /tmp/android-tools
+
             mkdir -p "$SDK/cmdline-tools/latest"
+
             cp -a /tmp/android-tools/cmdline-tools/. \
               "$SDK/cmdline-tools/latest/"
+
             MANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
           fi
+
           export ANDROID_HOME="$SDK"
           export ANDROID_SDK_ROOT="$SDK"
+
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
           dirname "$MANAGER" >> "$GITHUB_PATH"
+
           set +o pipefail
           yes | "$MANAGER" --sdk_root="$SDK" --licenses
           set -o pipefail
+
           "$MANAGER" --sdk_root="$SDK" \
             "platform-tools" \
             "platforms;android-35" \
@@ -57,14 +73,75 @@ jobs:
         shell: bash
         run: |
           bash tests/run.sh
-          find app/src/main/assets -name '*.js' -print0 | xargs -0 -n 1 node --check
+
+          find app/src/main/assets -name '*.js' \
+            -print0 | xargs -0 -n 1 node --check
 
       - name: Compile APK
         run: gradle --no-daemon assembleDebug
 
-      - name: Upload APK
+      - name: Prepare APK
+        shell: bash
+        run: |
+          mkdir -p /tmp/niimbot-release
+
+          cp app/build/outputs/apk/debug/app-debug.apk \
+            /tmp/niimbot-release/B1-Studio.apk
+
+          cd /tmp/niimbot-release
+
+          sha256sum B1-Studio.apk > SHA256SUMS.txt
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: NIIMBOT-B1-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: /tmp/niimbot-release/
+          retention-days: 90
           if-no-files-found: error
+
+      - name: Publish to APK branch
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads origin apk >/dev/null; then
+            git fetch origin apk
+            git switch -C apk FETCH_HEAD
+          else
+            git switch --orphan apk
+          fi
+
+          cp /tmp/niimbot-release/B1-Studio.apk .
+          cp /tmp/niimbot-release/SHA256SUMS.txt .
+
+          cat > README.md <<EOF
+          # B1 Studio for Android
+
+          Latest automatically compiled APK.
+
+          ## Download
+
+          [Download B1 Studio APK](../../raw/apk/B1-Studio.apk)
+
+          ## Build information
+
+          - Source branch: Android-app
+          - Source commit: $GITHUB_SHA
+          - Build date: $(date -u '+%Y-%m-%d %H:%M UTC')
+          - Build number: $GITHUB_RUN_NUMBER
+
+          [View build logs and artifacts]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+
+          This branch is maintained automatically by GitHub Actions.
+
+          This is an experimental debug build.
+          EOF
+
+          git add B1-Studio.apk SHA256SUMS.txt README.md
+
+          git commit -m "Publish APK build $GITHUB_RUN_NUMBER" \
+            || exit 0
+
+          git push origin HEAD:refs/heads/apk
