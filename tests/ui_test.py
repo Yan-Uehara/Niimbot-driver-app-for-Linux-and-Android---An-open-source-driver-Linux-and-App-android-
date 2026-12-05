@@ -94,6 +94,22 @@ with sync_playwright() as p:
     check('normalLabel({fields:[{key:"custom",pt:8}]}).fields[0].titlePt===6')
     page.evaluate('draft.paper.length=5;refreshPreview()')
     check('blocked && currentPlan.bad.length>0 && document.querySelector("#labelFrame .label-cell-overflow")!==null')
+    # Reproduce the reported Morango label: long text in both columns,
+    # Portuguese accents and narrow rows, using a phone-sized viewport.
+    page.evaluate("""()=>{showTab('designer');draft=createLabel({...defaults,width:50,length:30});const order=['name','origin','variety','producer','process','sensory','quantity','roastDate','expiryDate'];const values={name:'MORANGO',origin:'Grupo Eldorado | Ibiraci - MG',variety:'',producer:'Jean Vilhena Faleiros',process:'Anaeróbico com levedura de champagne',sensory:'Frutas vermelhas, morango, corpo licoroso.',quantity:'250 g',roastDate:'2026-12-03',expiryDate:'2027-12-03'};draft.fields=order.map(key=>{const f=defaultFields().find(f=>f.key===key);return {...f,enabled:true,value:values[key],bold:true,title:key==='origin'?'Origem':key==='sensory'?'SUGESTÕES SENSORIAIS':''}});loadDraft(draft,false)}""")
+    check('!blocked && currentPlan.bad.length===0')
+    check('currentPlan.cells.find(c=>c.id==="process").lines.filter(l=>l.role==="body").length>1')
+    check('currentPlan.cells.find(c=>c.id==="sensory").lines.filter(l=>l.role==="body").length>1')
+    check('document.querySelector("#labelFrame .label-sheet").namespaceURI===SVG_NS')
+    check('Array.from(document.querySelectorAll("#labelFrame .label-line")).every(e=>e.hasAttribute("textLength")&&e.getAttribute("lengthAdjust")==="spacingAndGlyphs")')
+    check('Array.from(document.querySelectorAll("#labelFrame .label-cell")).every(e=>getComputedStyle(e).overflow==="hidden")')
+    for width in [320,390,520]:
+        page.set_viewport_size({'width':width,'height':844})
+        page.wait_for_timeout(100)
+        check('Array.from(document.querySelectorAll("#labelFrame .label-line")).every(e=>{const r=e.getBoundingClientRect(),c=e.parentElement.getBoundingClientRect();return r.left>=c.left-1&&r.right<=c.right+1})')
+    page.locator('#designerPreview').click()
+    check('JSON.parse(jobArgs[2]).lines.some(l=>l.text.includes("Anaeróbico"))')
+    check('JSON.parse(jobArgs[2]).lines.every(l=>currentPlan.cells.some(c=>c.lines.some(p=>p.text===l.text&&p.x===l.x&&p.y===l.y&&p.w===l.w&&p.px===l.px)&&l.x+l.w<=c.x+c.w+.01))')
     assert not errors,errors
     print(f'{count} WebView UI checks passed (mock native bridge)')
     browser.close()

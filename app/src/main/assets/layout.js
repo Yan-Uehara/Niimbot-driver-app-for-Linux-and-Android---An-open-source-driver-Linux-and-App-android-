@@ -67,4 +67,25 @@ function layoutLabel(label){
   if(plan.lines.length>5000||plan.lines.reduce((s,l)=>s+l.text.length,0)>50000)plan.overflow=true;
   return plan;
 }
-function renderSheet(frame,plan,cap=500){frame.replaceChildren();if(!(plan.w>0&&plan.h>0))return;const sheet=document.createElement('div');sheet.className='label-sheet';sheet.style.width=plan.w+'px';sheet.style.height=plan.h+'px';for(const cell of plan.cells){const box=document.createElement('div');box.style.position='absolute';box.style.left=cell.x+'px';box.style.top=cell.top+'px';box.style.width=cell.w+'px';box.style.height=cell.h+'px';box.style.overflow='visible';box.className='label-cell';if(cell.bad)box.classList.add('label-cell-overflow');for(const line of cell.lines){const el=document.createElement('span');el.className='label-line label-line-'+line.role;el.textContent=line.text;el.style.left=(line.x-cell.x)+'px';el.style.top=(line.top-cell.top)+'px';el.style.fontSize=line.px+'px';el.style.fontWeight=line.bold?'700':'400';el.style.lineHeight=line.h+'px';box.append(el);}sheet.append(box);}frame.append(sheet);const scale=Math.min((frame.clientWidth||150)/plan.w,cap/plan.h);sheet.style.transform=`scale(${scale})`;sheet.style.left=((frame.clientWidth-plan.w*scale)/2)+'px';frame.style.height=plan.h*scale+'px';}
+// SVG is text, not a bitmap. Its viewBox is the same physical coordinate
+// system as the native print plan. Constrain advance widths explicitly, so
+// WebView font substitutions cannot move text into neighbouring cells.
+const SVG_NS='http://www.w3.org/2000/svg';
+function svgElement(tag,attrs={}){const el=document.createElementNS(SVG_NS,tag);for(const [key,value] of Object.entries(attrs))el.setAttribute(key,String(value));return el;}
+function renderSheet(frame,plan,cap=500){
+  frame.replaceChildren();if(!(plan.w>0&&plan.h>0))return;
+  const sheet=svgElement('svg',{class:'label-sheet',viewBox:`0 0 ${plan.w} ${plan.h}`,role:'img','aria-label':'Label preview'});
+  for(const cell of plan.cells){
+    const box=svgElement('svg',{class:'label-cell'+(cell.bad?' label-cell-overflow':''),x:cell.x,y:cell.top,width:cell.w,height:cell.h,overflow:'hidden'});
+    for(const line of cell.lines){
+      if(!line.text)continue;
+      const el=svgElement('text',{class:'label-line label-line-'+line.role,x:line.x-cell.x,y:line.y-cell.top,'font-size':line.px,'font-weight':line.bold?700:400,'xml:space':'preserve'});
+      if(line.w>0){el.setAttribute('textLength',line.w);el.setAttribute('lengthAdjust','spacingAndGlyphs');}
+      el.textContent=line.text;box.append(el);
+    }
+    if(cell.bad)box.append(svgElement('rect',{x:.5,y:.5,width:Math.max(0,cell.w-1),height:Math.max(0,cell.h-1),fill:'none',stroke:'#c44','stroke-width':1,'stroke-dasharray':'2 2'}));
+    sheet.append(box);
+  }
+  const fw=frame.clientWidth||150,scale=Math.min(fw/plan.w,cap/plan.h);
+  sheet.style.width=plan.w*scale+'px';sheet.style.height=plan.h*scale+'px';sheet.style.left=(fw-plan.w*scale)/2+'px';frame.style.height=plan.h*scale+'px';frame.append(sheet);
+}

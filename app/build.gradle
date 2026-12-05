@@ -2,6 +2,6 @@ plugins { id 'com.android.application' }
 android {
     namespace 'com.uehara.b1'
     compileSdk 35
-    defaultConfig { applicationId 'com.uehara.b1'; minSdk 31; targetSdk 35; versionCode 121; versionName '1.2.1-alpha' }
+    defaultConfig { applicationId 'com.uehara.b1'; minSdk 31; targetSdk 35; versionCode 122; versionName '1.2.2-alpha' }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
