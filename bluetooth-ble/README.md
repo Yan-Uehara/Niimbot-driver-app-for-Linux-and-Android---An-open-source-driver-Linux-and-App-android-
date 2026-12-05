@@ -51,6 +51,7 @@ Perfis, tamanhos, correção de comprimento e papel contínuo:
 | Media Size | `PageSize` | tamanhos prontos ou `Custom.LxCmm` (50x30) |
 | Paper Type | `LabelType` | Gap, BlackMark, Continuous, Perforated, Transparent (Gap) |
 | Print Density | `Density` | 1–5 (3) |
+| Rendering Profile | `RenderProfile` | Precise (128), Standard (160), Fine (185, padrão), Strong (200) |
 | Length Correction | `LengthScale` | 25–150 % (100 % Gap; 50 % Continuous) |
 | Length Correction - Mode | `LengthMode` | Keep, Shorten (Keep) |
 | Continuous Paper - Before First Label | `StartFeed` | 0–20 mm (5) |
@@ -102,12 +103,13 @@ python3 tests/sim/run_sim.py             # 55 cenários com uma B1 simulada (Ble
 ```
 
 O filtro precisa de `cc` e dos cabeçalhos do CUPS; o simulador não precisa de
-Bluetooth. Resultados: [RELATORIO-DE-TESTES.md](../RELATORIO-DE-TESTES.md).
+Bluetooth. A validação física desta versão ainda está pendente.
 
 ## Estrutura
 
 ```
 backend/niimbotble          backend CUPS (Python + Bleak)
+filter/niimbotb1-pdf        filtro PDF principal (tons de cinza)
 filter/niimbotb1-raster.c   filtro raster CUPS -> imagem de 1 bit a 203 dpi (compilado na instalação)
 ppd/Niimbot-B1-BLE.ppd      PPD (gerado por tools/gen_ppd.py)
 config/profiles.conf        perfis Standard e Continuous
@@ -123,3 +125,8 @@ Renderização em tons de cinza a até 1624 dpi, correção geométrica antes da
 ### Texto fino (1.3.0)
 
 Padrão: `RenderProfile=Fine` (185). Outros limiares: Precise (128), Standard (160), Strong (200). DPI físico fixo em 203; renderização interna até 1624 dpi, sem reforço experimental de traços. As opções de qualidade atuam somente no filtro PDF, não no fallback raster.
+
+
+## Outros projetos
+
+Volte ao [README do branch](../README.md) para navegar até os demais projetos e o APK do Android. O aplicativo Android não é necessário para usar este driver no Linux.
