@@ -5,3 +5,5 @@
 /* Multiline titles, including unbroken Unicode words, must not widen editor columns. */
 .field-card h3,.element-row label span,.slot-row>span:not(.slot-num){min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal}.field-title-input{white-space:pre-wrap;overflow-wrap:anywhere;min-height:64px;resize:vertical}.element-row{grid-template-columns:minmax(0,1fr) auto}.element-row label{min-width:0}.slot-row>span:not(.slot-num){flex:1}
 @media(max-width:350px){.element-row{grid-template-columns:minmax(0,1fr)}}
+
+.field-card,.field-card label,.field-title-input{min-width:0;max-width:100%}.field-title-input{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}.fitted-size{margin:4px 0 0;font-size:12px}
