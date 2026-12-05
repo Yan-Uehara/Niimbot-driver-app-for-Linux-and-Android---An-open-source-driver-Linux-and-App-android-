@@ -176,6 +176,7 @@ ligada depois, tampa aberta, cancelamento e dois trabalhos ao mesmo tempo.
 
 ```
 backend/niimbotusb             backend CUPS (Python, só biblioteca padrão)
+filter/niimbotb1usb-pdf        filtro PDF principal (tons de cinza)
 filter/niimbotb1usb-raster.c   filtro raster (mesmo código do BLE, outro nome)
 ppd/Niimbot-B1-USB.ppd         PPD (gerado por tools/gen_ppd.py)
 udev/60-niimbot-b1-usb.rules   permissões da porta serial da B1
@@ -191,3 +192,8 @@ Renderização em tons de cinza a até 1624 dpi, correção geométrica antes da
 ### Texto fino (1.3.0)
 
 Padrão: `RenderProfile=Fine` (185). Outros limiares: Precise (128), Standard (160), Strong (200). DPI físico fixo em 203; renderização interna até 1624 dpi, sem reforço experimental de traços. As opções de qualidade atuam somente no filtro PDF, não no fallback raster.
+
+
+## Outros projetos
+
+Volte ao [README do branch](../README.md) para navegar até os demais projetos e o APK do Android. O aplicativo Android não é necessário para usar este driver no Linux.
