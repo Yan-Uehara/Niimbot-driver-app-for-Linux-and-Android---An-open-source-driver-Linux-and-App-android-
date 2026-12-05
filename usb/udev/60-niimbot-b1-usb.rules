@@ -1,0 +1,9 @@
+# NIIMBOT B1 por USB (3513:0002) — driver CUPS niimbotusb.
+# A B1 aparece como porta serial CDC-ACM (/dev/ttyACMn). Esta regra:
+#  - dá acesso de leitura/escrita ao grupo com que o CUPS roda os backends
+#    (o instalador troca @CUPS_GROUP@ pelo grupo do seu sistema: lp, cups...);
+#  - dá acesso também a quem está logado na sessão local (uaccess);
+#  - pede ao ModemManager para não sondar a porta (ele enviaria comandos AT
+#    à impressora).
+# Instalada por usb/scripts/install.sh e removida por usb/scripts/uninstall.sh.
+ACTION=="add|change", SUBSYSTEM=="tty", KERNEL=="ttyACM[0-9]*", ATTRS{idVendor}=="3513", ATTRS{idProduct}=="0002", GROUP="@CUPS_GROUP@", MODE="0660", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"

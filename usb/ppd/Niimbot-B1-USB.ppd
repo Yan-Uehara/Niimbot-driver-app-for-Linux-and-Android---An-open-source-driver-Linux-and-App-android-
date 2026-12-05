@@ -1,0 +1,360 @@
+*PPD-Adobe: "4.3"
+*FormatVersion: "4.3"
+*FileVersion: "1.3.0"
+*LanguageVersion: English
+*LanguageEncoding: ISOLatin1
+*PCFileName: "NIMB1USB.PPD"
+*Manufacturer: "NIIMBOT"
+*Product: "(NIIMBOT B1 USB)"
+*ModelName: "NIIMBOT B1 USB"
+*NickName: "NIIMBOT B1 USB (niimbotusb) 1.3.0"
+*ShortNickName: "NIIMBOT B1 USB"
+*PSVersion: "(3010.000) 0"
+*LanguageLevel: "3"
+*ColorDevice: False
+*DefaultColorSpace: Gray
+*FileSystem: False
+*Throughput: "1"
+*LandscapeOrientation: Plus90
+*TTRasterizer: Type42
+*cupsVersion: 2.2
+*cupsLanguages: "en"
+*cupsManualCopies: True
+*cupsFilter2: "application/vnd.cups-pdf image/x-portable-bitmap 0 niimbotb1usb-pdf"
+*cupsFilter2: "application/vnd.cups-raster image/x-portable-bitmap 100 niimbotb1usb-raster"
+*% Resolution is fixed: 203 dpi, 384-dot head. No Resolution option.
+*DefaultResolution: 203dpi
+
+*OpenUI *PageSize/Media Size: PickOne
+*OrderDependency: 10 AnySetup *PageSize
+*DefaultPageSize: 50x30
+*PageSize 50x15/50 x 15 mm (48 mm printable): "<</PageSize[136.06 42.52]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 50x20/50 x 20 mm (48 mm printable): "<</PageSize[136.06 56.69]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 50x25/50 x 25 mm (48 mm printable): "<</PageSize[136.06 70.87]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 50x30/50 x 30 mm (48 mm printable): "<</PageSize[136.06 85.04]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 50x40/50 x 40 mm (48 mm printable): "<</PageSize[136.06 113.39]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 50x50/50 x 50 mm (48 mm printable): "<</PageSize[136.06 141.73]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 50x60/50 x 60 mm (48 mm printable): "<</PageSize[136.06 170.08]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 50x70/50 x 70 mm (48 mm printable): "<</PageSize[136.06 198.43]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 50x80/50 x 80 mm (48 mm printable): "<</PageSize[136.06 226.77]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 50x100/50 x 100 mm (48 mm printable): "<</PageSize[136.06 283.46]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 50x150/50 x 150 mm (48 mm printable): "<</PageSize[136.06 425.20]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 40x20/40 x 20 mm: "<</PageSize[113.39 56.69]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 40x30/40 x 30 mm: "<</PageSize[113.39 85.04]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 40x40/40 x 40 mm: "<</PageSize[113.39 113.39]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 40x60/40 x 60 mm: "<</PageSize[113.39 170.08]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 30x15/30 x 15 mm: "<</PageSize[85.04 42.52]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 30x20/30 x 20 mm: "<</PageSize[85.04 56.69]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 30x30/30 x 30 mm: "<</PageSize[85.04 85.04]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 25x15/25 x 15 mm: "<</PageSize[70.87 42.52]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 25x25/25 x 25 mm: "<</PageSize[70.87 70.87]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 20x10/20 x 10 mm: "<</PageSize[56.69 28.35]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageSize 20x20/20 x 20 mm: "<</PageSize[56.69 56.69]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*CloseUI: *PageSize
+
+*OpenUI *PageRegion/Media Size: PickOne
+*OrderDependency: 10 AnySetup *PageRegion
+*DefaultPageRegion: 50x30
+*PageRegion 50x15/50 x 15 mm (48 mm printable): "<</PageSize[136.06 42.52]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 50x20/50 x 20 mm (48 mm printable): "<</PageSize[136.06 56.69]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 50x25/50 x 25 mm (48 mm printable): "<</PageSize[136.06 70.87]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 50x30/50 x 30 mm (48 mm printable): "<</PageSize[136.06 85.04]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 50x40/50 x 40 mm (48 mm printable): "<</PageSize[136.06 113.39]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 50x50/50 x 50 mm (48 mm printable): "<</PageSize[136.06 141.73]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 50x60/50 x 60 mm (48 mm printable): "<</PageSize[136.06 170.08]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 50x70/50 x 70 mm (48 mm printable): "<</PageSize[136.06 198.43]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 50x80/50 x 80 mm (48 mm printable): "<</PageSize[136.06 226.77]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 50x100/50 x 100 mm (48 mm printable): "<</PageSize[136.06 283.46]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 50x150/50 x 150 mm (48 mm printable): "<</PageSize[136.06 425.20]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 40x20/40 x 20 mm: "<</PageSize[113.39 56.69]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 40x30/40 x 30 mm: "<</PageSize[113.39 85.04]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 40x40/40 x 40 mm: "<</PageSize[113.39 113.39]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 40x60/40 x 60 mm: "<</PageSize[113.39 170.08]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 30x15/30 x 15 mm: "<</PageSize[85.04 42.52]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 30x20/30 x 20 mm: "<</PageSize[85.04 56.69]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 30x30/30 x 30 mm: "<</PageSize[85.04 85.04]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 25x15/25 x 15 mm: "<</PageSize[70.87 42.52]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 25x25/25 x 25 mm: "<</PageSize[70.87 70.87]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 20x10/20 x 10 mm: "<</PageSize[56.69 28.35]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*PageRegion 20x20/20 x 20 mm: "<</PageSize[56.69 56.69]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*CloseUI: *PageRegion
+
+*DefaultImageableArea: 50x30
+*ImageableArea 50x15/50 x 15 mm (48 mm printable): "0 0 136.06 42.52"
+*ImageableArea 50x20/50 x 20 mm (48 mm printable): "0 0 136.06 56.69"
+*ImageableArea 50x25/50 x 25 mm (48 mm printable): "0 0 136.06 70.87"
+*ImageableArea 50x30/50 x 30 mm (48 mm printable): "0 0 136.06 85.04"
+*ImageableArea 50x40/50 x 40 mm (48 mm printable): "0 0 136.06 113.39"
+*ImageableArea 50x50/50 x 50 mm (48 mm printable): "0 0 136.06 141.73"
+*ImageableArea 50x60/50 x 60 mm (48 mm printable): "0 0 136.06 170.08"
+*ImageableArea 50x70/50 x 70 mm (48 mm printable): "0 0 136.06 198.43"
+*ImageableArea 50x80/50 x 80 mm (48 mm printable): "0 0 136.06 226.77"
+*ImageableArea 50x100/50 x 100 mm (48 mm printable): "0 0 136.06 283.46"
+*ImageableArea 50x150/50 x 150 mm (48 mm printable): "0 0 136.06 425.20"
+*ImageableArea 40x20/40 x 20 mm: "0 0 113.39 56.69"
+*ImageableArea 40x30/40 x 30 mm: "0 0 113.39 85.04"
+*ImageableArea 40x40/40 x 40 mm: "0 0 113.39 113.39"
+*ImageableArea 40x60/40 x 60 mm: "0 0 113.39 170.08"
+*ImageableArea 30x15/30 x 15 mm: "0 0 85.04 42.52"
+*ImageableArea 30x20/30 x 20 mm: "0 0 85.04 56.69"
+*ImageableArea 30x30/30 x 30 mm: "0 0 85.04 85.04"
+*ImageableArea 25x15/25 x 15 mm: "0 0 70.87 42.52"
+*ImageableArea 25x25/25 x 25 mm: "0 0 70.87 70.87"
+*ImageableArea 20x10/20 x 10 mm: "0 0 56.69 28.35"
+*ImageableArea 20x20/20 x 20 mm: "0 0 56.69 56.69"
+*DefaultPaperDimension: 50x30
+*PaperDimension 50x15/50 x 15 mm (48 mm printable): "136.06 42.52"
+*PaperDimension 50x20/50 x 20 mm (48 mm printable): "136.06 56.69"
+*PaperDimension 50x25/50 x 25 mm (48 mm printable): "136.06 70.87"
+*PaperDimension 50x30/50 x 30 mm (48 mm printable): "136.06 85.04"
+*PaperDimension 50x40/50 x 40 mm (48 mm printable): "136.06 113.39"
+*PaperDimension 50x50/50 x 50 mm (48 mm printable): "136.06 141.73"
+*PaperDimension 50x60/50 x 60 mm (48 mm printable): "136.06 170.08"
+*PaperDimension 50x70/50 x 70 mm (48 mm printable): "136.06 198.43"
+*PaperDimension 50x80/50 x 80 mm (48 mm printable): "136.06 226.77"
+*PaperDimension 50x100/50 x 100 mm (48 mm printable): "136.06 283.46"
+*PaperDimension 50x150/50 x 150 mm (48 mm printable): "136.06 425.20"
+*PaperDimension 40x20/40 x 20 mm: "113.39 56.69"
+*PaperDimension 40x30/40 x 30 mm: "113.39 85.04"
+*PaperDimension 40x40/40 x 40 mm: "113.39 113.39"
+*PaperDimension 40x60/40 x 60 mm: "113.39 170.08"
+*PaperDimension 30x15/30 x 15 mm: "85.04 42.52"
+*PaperDimension 30x20/30 x 20 mm: "85.04 56.69"
+*PaperDimension 30x30/30 x 30 mm: "85.04 85.04"
+*PaperDimension 25x15/25 x 15 mm: "70.87 42.52"
+*PaperDimension 25x25/25 x 25 mm: "70.87 70.87"
+*PaperDimension 20x10/20 x 10 mm: "56.69 28.35"
+*PaperDimension 20x20/20 x 20 mm: "56.69 56.69"
+
+*% Custom size: width 10-50 mm across the paper (the head prints 48 mm; blank side margins
+*% are dropped, otherwise the page is reduced, never cut), length 5-1000 mm along the paper.
+*% A custom size wider than the paper whose length fits across it (e.g. 80 x 48 mm) is a label
+*% lying on its side: the filter turns it 90 degrees. The range allows it so that CUPS renders
+*% the page as asked (with a 50 mm maximum it silently substitutes another size).
+*VariablePaperSize: True
+*MaxMediaWidth: "2834.65"
+*MaxMediaHeight: "2834.65"
+*HWMargins: 0 0 0 0
+*NonUIOrderDependency: 10 AnySetup *CustomPageSize
+*CustomPageSize True: "pop pop pop <</PageSize[5 -2 roll]/ImagingBBox null/HWResolution[203 203]>>setpagedevice"
+*ParamCustomPageSize Width: 1 points 28.35 2834.65
+*ParamCustomPageSize Height: 2 points 14.17 2834.65
+*ParamCustomPageSize WidthOffset: 3 points 0 0
+*ParamCustomPageSize HeightOffset: 4 points 0 0
+*ParamCustomPageSize Orientation: 5 int 0 0
+
+*% The options below have no PostScript code: the niimbotusb backend reads them
+*% from the job options or from this PPD's defaults.
+*OpenUI *Density/Print Density: PickOne
+*OrderDependency: 20 AnySetup *Density
+*DefaultDensity: 3
+*Density 1/1 (lightest): ""
+*Density 2/2: ""
+*Density 3/3 (normal): ""
+*Density 4/4: ""
+*Density 5/5 (darkest): ""
+*CloseUI: *Density
+
+*OpenUI *LabelType/Paper Type: PickOne
+*OrderDependency: 20 AnySetup *LabelType
+*DefaultLabelType: Gap
+*LabelType Gap/Labels with gaps: ""
+*LabelType BlackMark/Labels with black marks: ""
+*LabelType Continuous/Continuous thermal paper (no gaps): ""
+*LabelType Perforated/Perforated labels: ""
+*LabelType Transparent/Transparent labels: ""
+*CloseUI: *LabelType
+
+*OpenUI *StartFeed/Continuous Paper - Before First Label: PickOne
+*OrderDependency: 20 AnySetup *StartFeed
+*DefaultStartFeed: 5
+*StartFeed 0/0 mm: ""
+*StartFeed 1/1 mm: ""
+*StartFeed 2/2 mm: ""
+*StartFeed 3/3 mm: ""
+*StartFeed 4/4 mm: ""
+*StartFeed 5/5 mm (default): ""
+*StartFeed 6/6 mm: ""
+*StartFeed 7/7 mm: ""
+*StartFeed 8/8 mm: ""
+*StartFeed 9/9 mm: ""
+*StartFeed 10/10 mm: ""
+*StartFeed 11/11 mm: ""
+*StartFeed 12/12 mm: ""
+*StartFeed 13/13 mm: ""
+*StartFeed 14/14 mm: ""
+*StartFeed 15/15 mm: ""
+*StartFeed 16/16 mm: ""
+*StartFeed 17/17 mm: ""
+*StartFeed 18/18 mm: ""
+*StartFeed 19/19 mm: ""
+*StartFeed 20/20 mm: ""
+*CloseUI: *StartFeed
+
+*OpenUI *ContinuousLength/Continuous paper - label length: PickOne
+*OrderDependency: 20 AnySetup *ContinuousLength
+*DefaultContinuousLength: Page
+*ContinuousLength Page/Media size length: ""
+*ContinuousLength Content/Fit content (trim blank space): ""
+*CloseUI: *ContinuousLength
+
+*OpenUI *LengthScale/Length Correction: PickOne
+*OrderDependency: 20 AnySetup *LengthScale
+*DefaultLengthScale: 100
+*LengthScale 25/25%: ""
+*LengthScale 26/26%: ""
+*LengthScale 27/27%: ""
+*LengthScale 28/28%: ""
+*LengthScale 29/29%: ""
+*LengthScale 30/30%: ""
+*LengthScale 31/31%: ""
+*LengthScale 32/32%: ""
+*LengthScale 33/33%: ""
+*LengthScale 34/34%: ""
+*LengthScale 35/35%: ""
+*LengthScale 36/36%: ""
+*LengthScale 37/37%: ""
+*LengthScale 38/38%: ""
+*LengthScale 39/39%: ""
+*LengthScale 40/40%: ""
+*LengthScale 41/41%: ""
+*LengthScale 42/42%: ""
+*LengthScale 43/43%: ""
+*LengthScale 44/44%: ""
+*LengthScale 45/45%: ""
+*LengthScale 46/46%: ""
+*LengthScale 47/47%: ""
+*LengthScale 48/48%: ""
+*LengthScale 49/49%: ""
+*LengthScale 50/50% (continuous preset): ""
+*LengthScale 51/51%: ""
+*LengthScale 52/52%: ""
+*LengthScale 53/53%: ""
+*LengthScale 54/54%: ""
+*LengthScale 55/55%: ""
+*LengthScale 56/56%: ""
+*LengthScale 57/57%: ""
+*LengthScale 58/58%: ""
+*LengthScale 59/59%: ""
+*LengthScale 60/60%: ""
+*LengthScale 61/61%: ""
+*LengthScale 62/62%: ""
+*LengthScale 63/63%: ""
+*LengthScale 64/64%: ""
+*LengthScale 65/65%: ""
+*LengthScale 66/66%: ""
+*LengthScale 67/67%: ""
+*LengthScale 68/68%: ""
+*LengthScale 69/69%: ""
+*LengthScale 70/70%: ""
+*LengthScale 71/71%: ""
+*LengthScale 72/72%: ""
+*LengthScale 73/73%: ""
+*LengthScale 74/74%: ""
+*LengthScale 75/75%: ""
+*LengthScale 76/76%: ""
+*LengthScale 77/77%: ""
+*LengthScale 78/78%: ""
+*LengthScale 79/79%: ""
+*LengthScale 80/80%: ""
+*LengthScale 81/81%: ""
+*LengthScale 82/82%: ""
+*LengthScale 83/83%: ""
+*LengthScale 84/84%: ""
+*LengthScale 85/85%: ""
+*LengthScale 86/86%: ""
+*LengthScale 87/87%: ""
+*LengthScale 88/88%: ""
+*LengthScale 89/89%: ""
+*LengthScale 90/90%: ""
+*LengthScale 91/91%: ""
+*LengthScale 92/92%: ""
+*LengthScale 93/93%: ""
+*LengthScale 94/94%: ""
+*LengthScale 95/95%: ""
+*LengthScale 96/96%: ""
+*LengthScale 97/97%: ""
+*LengthScale 98/98%: ""
+*LengthScale 99/99%: ""
+*LengthScale 100/100% (default; no correction): ""
+*LengthScale 101/101%: ""
+*LengthScale 102/102%: ""
+*LengthScale 103/103%: ""
+*LengthScale 104/104%: ""
+*LengthScale 105/105%: ""
+*LengthScale 106/106%: ""
+*LengthScale 107/107%: ""
+*LengthScale 108/108%: ""
+*LengthScale 109/109%: ""
+*LengthScale 110/110%: ""
+*LengthScale 111/111%: ""
+*LengthScale 112/112%: ""
+*LengthScale 113/113%: ""
+*LengthScale 114/114%: ""
+*LengthScale 115/115%: ""
+*LengthScale 116/116%: ""
+*LengthScale 117/117%: ""
+*LengthScale 118/118%: ""
+*LengthScale 119/119%: ""
+*LengthScale 120/120%: ""
+*LengthScale 121/121%: ""
+*LengthScale 122/122%: ""
+*LengthScale 123/123%: ""
+*LengthScale 124/124%: ""
+*LengthScale 125/125%: ""
+*LengthScale 126/126%: ""
+*LengthScale 127/127%: ""
+*LengthScale 128/128%: ""
+*LengthScale 129/129%: ""
+*LengthScale 130/130%: ""
+*LengthScale 131/131%: ""
+*LengthScale 132/132%: ""
+*LengthScale 133/133%: ""
+*LengthScale 134/134%: ""
+*LengthScale 135/135%: ""
+*LengthScale 136/136%: ""
+*LengthScale 137/137%: ""
+*LengthScale 138/138%: ""
+*LengthScale 139/139%: ""
+*LengthScale 140/140%: ""
+*LengthScale 141/141%: ""
+*LengthScale 142/142%: ""
+*LengthScale 143/143%: ""
+*LengthScale 144/144%: ""
+*LengthScale 145/145%: ""
+*LengthScale 146/146%: ""
+*LengthScale 147/147%: ""
+*LengthScale 148/148%: ""
+*LengthScale 149/149%: ""
+*LengthScale 150/150%: ""
+*CloseUI: *LengthScale
+
+*OpenUI *PrintSpeed/Print Speed: PickOne
+*OrderDependency: 20 AnySetup *PrintSpeed
+*DefaultPrintSpeed: Default
+*PrintSpeed Default/Printer default: ""
+*PrintSpeed 1/1 (slowest): ""
+*PrintSpeed 2/2: ""
+*PrintSpeed 3/3 (fastest): ""
+*CloseUI: *PrintSpeed
+
+*OpenUI *LengthMode/Length Correction - Mode: PickOne
+*OrderDependency: 20 AnySetup *LengthMode
+*DefaultLengthMode: Keep
+*LengthMode Keep/Keep the label length (printer stops at it): ""
+*LengthMode Shorten/Shorten the label (printer prints every row): ""
+*CloseUI: *LengthMode
+
+*% PDF rendering only; the thermal head remains at 203 dpi.
+*OpenUI *RenderProfile/Rendering Profile: PickOne
+*OrderDependency: 20 AnySetup *RenderProfile
+*DefaultRenderProfile: Fine
+*RenderProfile Precise/Precise graphics (128): ""
+*RenderProfile Standard/Standard - v1.1 (160): ""
+*RenderProfile Fine/Fine text (185): ""
+*RenderProfile Strong/Strong text (200): ""
+*CloseUI: *RenderProfile
+
+
+*DefaultFont: Courier
+*Font Courier: Standard "(002.004S)" Standard ROM
