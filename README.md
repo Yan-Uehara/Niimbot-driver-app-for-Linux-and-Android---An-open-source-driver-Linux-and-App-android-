@@ -9,11 +9,11 @@ Latest automatically compiled APK.
 ## Build information
 
 - Source branch: Android-app
-- Source commit: 4f01682aaadeec4933b67fe87e941ebf2154571d
-- Build date: 2026-12-05 17:31 UTC
-- Build number: 16
+- Source commit: 49c324102854a69ff408be325d69141a145f0d7e
+- Build date: 2026-12-05 17:54 UTC
+- Build number: 17
 
-[View build logs and artifacts](https://github.com/Yan-Uehara/Niimbot-driver-app-for-Linux-and-Android---An-open-source-driver-Linux-and-App-android-/actions/runs/47548196224)
+[View build logs and artifacts](https://github.com/Yan-Uehara/Niimbot-driver-app-for-Linux-and-Android---An-open-source-driver-Linux-and-App-android-/actions/runs/47550419954)
 
 This branch is maintained automatically by GitHub Actions.
 
