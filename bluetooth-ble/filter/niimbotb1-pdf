@@ -1,0 +1,254 @@
+#!/usr/bin/python3
+"""CUPS PDF -> calibrated NIIMBOT B1 PBM, grayscale until final threshold."""
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from PIL import Image
+
+DPI = 203
+OVERSAMPLE = 4
+HEAD = 384
+PAPER = 402
+THRESHOLD = 160  # legacy Standard profile
+PROFILES = {"precise": 128, "standard": 160, "fine": 185, "strong": 200}
+STROKE_MODES = {"off", "subtle", "strong"}
+RENDER_DPIS = {812, 1218, 1624}
+DEFAULT_DPI = 1624
+# For unusually large pages, limit intermediate grayscale image size.
+PIXEL_BUDGET = 64_000_000
+MAX_ROWS = 65535
+BOX = getattr(Image, 'Resampling', Image).BOX
+CCW = getattr(Image, 'Transpose', Image).ROTATE_90
+
+
+def info(message):
+    print('INFO: NIIMBOT PDF: ' + message, file=sys.stderr, flush=True)
+
+
+def settings(options, ppd=None):
+    defaults = {'lengthscale': None, 'lengthmode': 'Keep', 'labeltype': 'Gap',
+                'continuouslength': 'Page', 'renderprofile': 'Fine',
+                'strokeenhance': 'Off', 'renderdpi': str(DEFAULT_DPI)}
+    if ppd:
+        with open(ppd, encoding='latin-1') as f:
+            for line in f:
+                m = re.match(r'^\*Default(\w+):\s*(\S+)', line)
+                if m and m[1].lower() in defaults:
+                    defaults[m[1].lower()] = m[2]
+    for item in shlex.split(options):
+        key, sep, val = item.partition('=')
+        if sep and key.lower() in defaults:
+            defaults[key.lower()] = val
+    fallback_scale = 50 if defaults['labeltype'].lower() == 'continuous' else 100
+    try:
+        scale = float(defaults['lengthscale'])
+        if not 25 <= scale <= 150:
+            scale = fallback_scale
+    except (ValueError, TypeError):
+        scale = fallback_scale
+    profile = defaults['renderprofile'].lower()
+    if profile not in PROFILES:
+        profile = 'fine'
+    stroke = 'off'
+    dpi = DEFAULT_DPI
+    return (scale, defaults['lengthmode'].lower() != 'shorten',
+            defaults['labeltype'].lower() == 'continuous' and
+            defaults['continuouslength'].lower() == 'content', profile, stroke, dpi)
+
+
+def ink_box(im, threshold=THRESHOLD):
+    return im.point(lambda v: 255 if v < threshold else 0).getbbox()
+
+
+def enhance_strokes(im, threshold, mode):
+    """Recover weak, connected grayscale ridges without globally dilating ink.
+
+    Operates on the final coverage grid. The immutable input makes the result
+    order-independent. A candidate needs local contrast, a perpendicular ridge
+    maximum (ties select one side), and support along the stroke. Do not add a
+    pixel beside an already-black perpendicular neighbour. Solid areas, white
+    background and existing black pixels are never modified.
+    """
+    if mode == 'off':
+        return im
+    extra, contrast, support = (30, 22, 15) if mode == 'subtle' else (50, 14, 25)
+    w, h = im.size
+    src = im.tobytes()
+    dst = bytearray(src)
+    for y in range(h):
+        for x in range(w):
+            i = y*w+x
+            v = src[i]
+            if not threshold <= v <= min(244, threshold+extra):
+                continue
+            l = src[i-1] if x else 255
+            r = src[i+1] if x+1 < w else 255
+            u = src[i-w] if y else 255
+            d = src[i+w] if y+1 < h else 255
+            # Require three connected samples along the ridge, including
+            # one-sided support at endpoints, to avoid crosswise thickening.
+            limit = min(244,v+support)
+            vs = ((u <= limit and d <= limit) or
+                  (u <= limit and y >= 2 and src[i-2*w] <= limit) or
+                  (d <= limit and y+2 < h and src[i+2*w] <= limit))
+            hs = ((l <= limit and r <= limit) or
+                  (l <= limit and x >= 2 and src[i-2] <= limit) or
+                  (r <= limit and x+2 < w and src[i+2] <= limit))
+            # Equal two-pixel ridges choose the right/bottom pixel consistently.
+            vertical = l >= v and r > v and max(l,r)-v >= contrast and vs
+            horizontal = u >= v and d > v and max(u,d)-v >= contrast and hs
+            if vertical or horizontal:
+                dst[i] = threshold-1
+    return Image.frombytes('L', (w,h), bytes(dst))
+
+
+def bounded_dpi(pdf, requested):
+    """Optional Poppler preflight: step down for large pages before GS runs."""
+    tool = shutil.which('pdfinfo')
+    if not tool or requested == min(RENDER_DPIS):
+        return requested
+    try:
+        env = dict(os.environ, LC_ALL='C')
+        result = subprocess.run([tool, '-f', '1', '-l', '999999', '-box', str(pdf)],
+                                check=True, capture_output=True, text=True, env=env, timeout=30)
+        sizes = re.findall(r'^Page\s+(?:\d+\s+)?size:\s+([\d.]+)\s+x\s+([\d.]+)\s+pts', result.stdout, re.M)
+        if not sizes:
+            return requested
+        area = max(float(w)*float(h) for w,h in sizes)
+        for dpi in sorted(RENDER_DPIS, reverse=True):
+            if dpi <= requested and (area*(dpi/72)**2 <= PIXEL_BUDGET or dpi == min(RENDER_DPIS)):
+                if dpi != requested:
+                    info(f'large page: internal rendering reduced from {requested} to {dpi} dpi')
+                return dpi
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return requested
+
+
+def prepare(im, scale, keep, trim, oversample=OVERSAMPLE, threshold=THRESHOLD, stroke="off"):
+    """Return (PBM bytes, nominal height, calibrated content height, final height).
+
+    Page geometry is determined before reducing the high-resolution grayscale image.
+    At most one geometric downsample is used for the printable content.
+    """
+    im = im.convert('L')
+    w, h = (max(1, round(n / oversample)) for n in im.size)
+    if w > PAPER and h <= PAPER:
+        im = im.transpose(CCW)
+        w, h = h, w
+        info('page rotated 90 degrees to fit paper')
+    if w > HEAD:
+        side = (im.width - HEAD * oversample) // 2
+        if w <= PAPER and side >= 0:
+            bbox = ink_box(im, min(245, threshold + (50 if stroke == "strong" else 30 if stroke == "subtle" else 0)))
+            if bbox is None or (bbox[0] >= side and bbox[2] <= side + HEAD * oversample):
+                im = im.crop((side, 0, side + HEAD * oversample, im.height))
+                w = HEAD
+        if w > HEAD:
+            info('page wider than print head: fitting proportionally')
+            h = max(1, round(h * HEAD / w))
+            w = HEAD
+    if trim:
+        bbox = ink_box(im, min(245, threshold + (50 if stroke == "strong" else 30 if stroke == "subtle" else 0)))
+        margin = round(DPI / 25.4)
+        if bbox is None:
+            im = Image.new('L', (im.width, margin * oversample), 255)
+            h = margin
+        else:
+            # Translate source bounds to nominal row coordinates so the existing
+            # one millimetre margin is retained at the designed size.
+            a = max(0, int(bbox[1] * h / im.height) - margin)
+            b = min(h, (bbox[3] * h + im.height - 1) // im.height + margin)
+            src_h = im.height
+            im = im.crop((0, round(a * src_h / h), im.width, round(b * src_h / h)))
+            h = max(1, b - a)
+    scaled = max(1, round(h * scale / 100))
+    final_h = max(h, scaled) if keep else scaled
+    if h > MAX_ROWS or final_h > MAX_ROWS:
+        raise ValueError('label exceeds 65535 rows')
+    # BOX averaging at selectable oversampling, then optional ridge recovery. No
+    # error diffusion, ordered dither, nearest-row selection or OR pooling.
+    small = im.resize((w, scaled), BOX)
+    small = enhance_strokes(small, threshold, stroke)
+    canvas = Image.new('L', (HEAD, final_h), 255)
+    canvas.paste(small, ((HEAD - w) // 2, 0))
+    # PIL mode 1 uses 1 for white; PBM uses 1 for black.
+    mono = canvas.point(lambda v: 255 if v >= threshold else 0, mode='1')
+    raw = bytes(b ^ 255 for b in mono.tobytes())
+    return raw, h, scaled, final_h
+
+
+def copy_metadata(path):
+    # pdftopdf writes the remaining hardware-copy count near the PDF header.
+    with open(path, 'rb') as f:
+        header = f.read(8192)
+    n = re.search(rb'^%%PDFTOPDFNumCopies[ \t]*:\s*(\d+)', header, re.M)
+    c = re.search(rb'^%%PDFTOPDFCollate[ \t]*:\s*(\w+)', header, re.M)
+    if n is None:
+        return None, True
+    count = int(n[1])
+    if not 1 <= count <= 9999:
+        raise ValueError('invalid pdftopdf copy count')
+    return count, c is None or c[1].lower() == b'true'
+
+
+def main(argv):
+    if len(argv) not in (6, 7):
+        raise ValueError('usage: filter job-id user title copies options [PDF]')
+    scale, keep, trim, profile, stroke, dpi = settings(argv[5], os.environ.get('PPD'))
+    threshold = PROFILES[profile]
+    with tempfile.TemporaryDirectory(prefix='niimbot-pdf-') as tmp:
+        root = Path(tmp)
+        pdf = root / 'input.pdf'
+        with pdf.open('wb') as dst:
+            if len(argv) == 7 and argv[6] != '-':
+                with open(argv[6], 'rb') as src:
+                    shutil.copyfileobj(src, dst)
+            else:
+                shutil.copyfileobj(sys.stdin.buffer, dst)
+        count, collate = copy_metadata(pdf)
+        if count is None:
+            info('pdftopdf copy marker missing; backend will use legacy copy inference')
+        # A private directory and fixed paths, no shell, no user-controlled GS flags.
+        gs = '/usr/bin/gs' if os.path.isfile('/usr/bin/gs') else shutil.which('gs')
+        if not gs:
+            raise RuntimeError('Ghostscript (gs) not installed')
+        dpi = bounded_dpi(pdf, dpi)
+        cmd = [gs, '-dSAFER', '-dBATCH', '-dNOPAUSE', '-dQUIET', '-sDEVICE=pgmraw',
+               f'-r{dpi}', '-dTextAlphaBits=4', '-dGraphicsAlphaBits=4', '-dUseCropBox',
+               '-sOutputFile=' + str(root / 'page-%06d.pgm'), '-f', str(pdf)]
+        subprocess.run(cmd, check=True, stdout=sys.stderr, timeout=300)
+        paths = sorted(root.glob('page-*.pgm'))
+        if not paths:
+            raise ValueError('PDF produced no pages')
+        info(f'{len(paths)} page(s), {dpi} dpi grayscale -> 203 dpi, length {scale:g}%, profile {profile}, threshold {threshold}, stroke {stroke}')
+        prepared = []
+        for i, path in enumerate(paths, 1):
+            with Image.open(path) as im:
+                raw, nominal, scaled, height = prepare(im, scale, keep, trim, dpi // DPI, threshold, stroke)
+            path.unlink()
+            pbm = root / f'final-{i:06d}.pbm'
+            with pbm.open('wb') as f:
+                f.write(f'P4\n# NIIMBOT-PDF-1 {nominal} {scaled} {scale:g} {int(keep)} {int(count is not None)}\n{HEAD} {height}\n'.encode('ascii'))
+                f.write(raw)
+            prepared.append(pbm)
+        if len(prepared) * (count or 1) > MAX_ROWS:
+            raise ValueError('too many labels in one job')
+        order = prepared * (count or 1) if collate else [p for p in prepared for _ in range(count or 1)]
+        for path in order:
+            with path.open('rb') as src:
+                shutil.copyfileobj(src, sys.stdout.buffer)
+        sys.stdout.buffer.flush()
+
+
+if __name__ == '__main__':
+    try:
+        main(sys.argv)
+    except Exception as exc:
+        print(f'ERROR: NIIMBOT PDF: {exc}', file=sys.stderr)
+        sys.exit(1)

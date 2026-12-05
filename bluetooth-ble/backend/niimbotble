@@ -1,0 +1,1304 @@
+#!/usr/bin/python
+"""NIIMBOT B1 Bluetooth LE CUPS backend, version 1.2.0.
+
+Device URI: niimbotble://AA-BB-CC-DD-EE-FF  (run without arguments to discover)
+
+Job options (print dialog / lp -o / queue defaults in the PPD):
+  Density 1-5, LabelType (Gap, BlackMark, Continuous, Perforated,
+  Transparent), LengthScale 25-150 % (default 50: the B1 firmware this
+  driver targets feeds twice as far per image row, so 50 % prints at true
+  size; the factor is applied exactly once), LengthMode (Keep/Shorten),
+  StartFeed 0-20 mm (continuous paper only, default 5: blank before the first
+  label of a job), ContinuousLength (Page/Content), PrintSpeed, BleTransfer.
+  Resolution is fixed at 203 dpi (384-dot head).
+
+There is deliberately NO feed after the last label: on continuous paper the
+B1 firmware itself feeds about 17 mm after a job, which is accepted as normal
+operation (no reverse feed, no negative compensation, no extra blank pages,
+PageEnd/PrintEnd unchanged).
+
+Behaviour kept from the 0.2.x series: one print task per CUPS job (one gap
+alignment), copies counted once (no N x N), identical pages sent once with a
+hardware copy count, B1 bitmap rows with per-third dot counts, waits for the
+printer and reconnects/resumes after a lost link without reprinting labels
+(progress saved per job), task closed only after the printer reports the
+last label printed and fed, printer errors shown in the CUPS status, B1-only
+discovery, connectivity problems never pause the queue.
+"""
+import asyncio, hashlib, json, os, re, signal, struct, sys, tempfile, time
+from dataclasses import dataclass
+
+SERVICE_UUID = "e7810a71-73ae-499d-8c15-faa9aef0c3f2"
+CHAR_UUID = "bef8d6c9-9c21-4c9e-b632-bd58c1009f9f"
+HEAD = 384
+STRIDE = 48
+
+# CUPS backend exit codes, see backend(7).
+CUPS_BACKEND_OK = 0
+CUPS_BACKEND_FAILED = 1         # error policy of the queue decides
+CUPS_BACKEND_STOP = 4           # stops the queue: only for an unusable device URI
+CUPS_BACKEND_CANCEL = 5         # the job can never print (or was cancelled on the printer)
+CUPS_BACKEND_RETRY_CURRENT = 7  # CUPS restarts this job at once, before other jobs
+
+
+def _env_seconds(name, default):
+    """Timing knobs; CUPS does not set these, they exist for tests and tuning."""
+    try:
+        return max(0.0, float(os.environ.get(name, default)))
+    except ValueError:
+        return float(default)
+
+
+# One backend run waits/recovers for at most WAIT_WINDOW seconds without any
+# label progress, then hands the job back to CUPS with RETRY_CURRENT. CUPS
+# restarts it immediately and the saved progress makes it resume, so in
+# practice the job waits for the printer until it is printed or cancelled.
+WAIT_WINDOW = _env_seconds("NIIMBOT_WAIT_WINDOW", 600)
+SCAN_TIMEOUT = _env_seconds("NIIMBOT_SCAN_TIMEOUT", 10)         # one BLE scan
+SCAN_PAUSE = _env_seconds("NIIMBOT_SCAN_PAUSE", 2)              # between scans, first 2 minutes
+SCAN_PAUSE_LONG = _env_seconds("NIIMBOT_SCAN_PAUSE_LONG", 15)   # between scans afterwards
+ERROR_PAUSE = _env_seconds("NIIMBOT_ERROR_PAUSE", 10)           # before retrying after a printer error
+STALL_TIMEOUT = _env_seconds("NIIMBOT_STALL_TIMEOUT", 60)       # print status frozen this long = stuck
+# Slowest rate (rows per second) assumed for labels already queued in the
+# printer when deciding how long a page command may take to be answered.
+# The B1 prints ~400 rows/s (50 mm/s); 100 leaves room for slow firmware.
+QUEUED_ROWS_PER_S = 100.0
+IDLE_DONE = _env_seconds("NIIMBOT_IDLE_DONE", 2.5)              # see wait_finished()
+
+# Printer error codes (0xDB packets), as in the NIIMBOT reference protocol.
+ERRORS = {
+    0x01: "cover open", 0x02: "no labels loaded", 0x03: "low battery",
+    0x04: "battery problem", 0x05: "print cancelled on the printer", 0x06: "data error",
+    0x07: "print head overheated", 0x08: "label feed problem (labels out)",
+    0x09: "printer busy", 0x0A: "no print head", 0x0B: "temperature too low",
+    0x0C: "print head loose", 0x0D: "no ribbon", 0x0E: "wrong ribbon", 0x0F: "used ribbon",
+    0x10: "wrong labels for this printer (check that Paper Type matches the loaded roll)",
+    0x11: "paper type not accepted",
+    0x12: "print mode not accepted", 0x13: "print density not accepted",
+    0x14: "RFID write failed", 0x15: "margin not accepted", 0x16: "communication error",
+    0x17: "printer disconnected", 0x18: "canvas parameter error",
+    0x19: "rotation parameter error", 0x1A: "JSON parameter error",
+    0x1B: "abnormal label output", 0x1C: "check the labels", 0x1D: "RFID tag not written",
+    0x1E: "print density not supported", 0x1F: "print mode not supported",
+    0x20: "label material error", 0x21: "label material not supported",
+    0x22: "RFID writing not supported", 0x32: "illegal page", 0x33: "illegal ribbon page",
+    0x34: "data receive timeout", 0x35: "non-dedicated ribbon",
+}
+CANCEL_CODES = {0x05}
+# Settings/data the printer refuses: retrying the same job cannot help.
+FATAL_CODES = {0x11, 0x12, 0x13, 0x15, 0x18, 0x19, 0x1A, 0x1E, 0x1F, 0x20, 0x21, 0x32, 0x33}
+DATA_CODES = {0x06}          # may be a BLE glitch: retried a few times, then fatal
+DATA_ERROR_LIMIT = 3
+STATE_REASON = {0x01: "cover-open-error", 0x02: "media-empty-error", 0x08: "media-empty-error",
+                0x1B: "media-jam-error", 0x1C: "media-needed-error"}
+OUR_STATE_REASONS = ("connecting-to-device", "cover-open-error", "media-empty-error",
+                     "media-jam-error", "media-needed-error", "other-error")
+
+
+def log(msg): print(msg, file=sys.stderr, flush=True)
+
+
+def cups_state(change):
+    """Add (+reason) or remove (-reason) printer-state-reasons in CUPS."""
+    print(f"STATE: {change}", file=sys.stderr, flush=True)
+
+
+class PrinterUnreachable(Exception):
+    """Scan, BLE connection or handshake failed: the printer is not available now."""
+
+
+class ConnectionLost(Exception):
+    """The BLE link dropped or the printer stopped answering during a job."""
+
+
+class PrinterStalled(ConnectionLost):
+    """Connected, but the print status stopped changing before the job finished."""
+
+
+class WrongPrinter(Exception):
+    """The device at this address is not a NIIMBOT B1."""
+
+
+class GiveBack(Exception):
+    """Waited WAIT_WINDOW without progress: let CUPS restart the job."""
+
+
+class JobCancelled(Exception):
+    """CUPS sent SIGTERM (job cancelled or scheduler stopping)."""
+
+
+class PrinterError(Exception):
+    """Error reported by the printer in a 0xDB packet."""
+
+    def __init__(self, code):
+        self.code = code
+        self.text = ERRORS.get(code, "unknown printer error") if code is not None else "printer reported an error"
+        super().__init__(f"Printer error 0x{code:02X}: {self.text}" if code is not None else self.text)
+
+    @property
+    def cancelled(self): return self.code in CANCEL_CODES
+
+    @property
+    def fatal(self): return self.code in FATAL_CODES
+
+
+HEAD_THIRD = STRIDE // 3     # 16 bytes = 128 dots
+
+
+def pack_frames(frames, limit):
+    """Group one-way frames into BLE writes of at most `limit` bytes.
+
+    The B1 reads its characteristic as a byte stream (frames split over
+    several writes are reassembled, which every version since 0.2.3 relies on
+    when the packet size is 20 bytes), so the frames are simply concatenated
+    and every write is filled up to the limit.
+    """
+    stream = b"".join(frames)
+    limit = max(1, limit)
+    return [stream[i:i + limit] for i in range(0, len(stream), limit)]
+
+
+def bitmap_row_packet(y, run, row):
+    """Payload of a B1 bitmap row (command 0x85).
+
+    Row index (u16), the number of black dots in each third of the print head
+    (3 x u8: dots 0-127, 128-255, 256-383), repeat count, 48-byte bitmap.
+    This "split" count format is what the B1 firmware expects; it is what the
+    NIIMBOT reference library and the unlocked-firmware tools send. Up to
+    0.2.8 this driver sent a single total ([0, low, high], the B21 format),
+    which the B1 read as wrong per-third counts.
+    """
+    counts = bytes(sum(v.bit_count() for v in row[k * HEAD_THIRD:(k + 1) * HEAD_THIRD]) for k in range(3))
+    return struct.pack(">H", y) + counts + bytes((run,)) + row
+
+
+def packet(cmd, data=b""):
+    data = bytes(data)
+    if len(data) > 255: raise ValueError("Niimbot packet payload exceeds 255 bytes")
+    checksum = cmd ^ len(data)
+    for b in data: checksum ^= b
+    return b"\x55\x55" + bytes((cmd, len(data))) + data + bytes((checksum,)) + b"\xaa\xaa"
+
+
+def is_b1_advert(name, uuids=()):
+    """True for a BLE advertisement of a NIIMBOT B1.
+
+    B1 printers advertise as "B1-<serial>". Other NIIMBOT models (B18, B21,
+    B203, D110...) are not listed: this driver only prints to the B1, and the
+    automatic setup must not pick another printer that happens to be nearby.
+    A nameless advertisement carrying the NIIMBOT service is accepted.
+    """
+    name = (name or "").strip()
+    if name:
+        return re.match(r"B1(?:[-_]|$)", name, re.I) is not None
+    return SERVICE_UUID in {str(u).lower() for u in uuids}
+
+
+async def discover():
+    # Advertise the URI scheme even when no printer is currently advertising.
+    # CUPS uses this line to validate niimbotble:// device URIs in lpadmin.
+    print('direct niimbotble "Unknown" "NIIMBOT Bluetooth LE backend"', flush=True)
+    try:
+        from bleak import BleakScanner
+        devices = await BleakScanner.discover(timeout=5.0, return_adv=True)
+    except Exception as exc:
+        log(f"ERROR: Bluetooth scan failed: {type(exc).__name__}: {exc} "
+            "(is bluetooth.service running and the adapter powered on?)")
+        return CUPS_BACKEND_FAILED
+    found = 0
+    for address, pair in devices.items():
+        dev, adv = pair
+        name = (adv.local_name or dev.name or "").strip().replace('"', "'")
+        if is_b1_advert(name, getattr(adv, "service_uuids", None) or ()):
+            # Colons in a MAC address inside the URI authority are rejected by
+            # CUPS' URI parser (they look like host:port). Hyphenate the MAC.
+            cups_address = address.replace(":", "-")
+            print(f'direct niimbotble://{cups_address} "{name or "NIIMBOT"}" "NIIMBOT Bluetooth LE label printer"',
+                  flush=True)
+            found += 1
+    if not found: log("DEBUG: no NIIMBOT B1 BLE advertisements found; wake the printer and retry")
+    return CUPS_BACKEND_OK
+
+
+class B1BLE:
+    def __init__(self, address):
+        self.address = address
+        self.client = None
+        self.char = None
+        self.buf = bytearray()
+        self.event = asyncio.Event()
+        self.disconnected = False
+        self.task_open = False      # PrintStart acknowledged, PrintEnd not yet sent
+        self.submitted = 0          # labels of this task whose page the printer acknowledged
+        self.fast = True            # BleTransfer=Fast: several rows per BLE write
+        self.write_limit = 0        # negotiated BLE write size (wait_for_mtu)
+
+    def notification(self, _sender, data):
+        self.buf.extend(data)
+        self.event.set()
+
+    def on_disconnect(self, _client=None):
+        # Called by Bleak when BlueZ reports the link gone: wake any waiter so
+        # it fails fast with ConnectionLost instead of waiting for a timeout.
+        self.disconnected = True
+        self.event.set()
+
+    def pop_packet(self):
+        """Return one complete frame without throwing away split BLE headers.
+
+        BLE notifications are packetized independently of NIIMBOT frames. A
+        notification may end with the first 0x55 of the 0x55 0x55 sync word;
+        retain that byte until the next notification arrives.
+        """
+        while True:
+            pos = self.buf.find(b"\x55\x55")
+            if pos < 0:
+                # Preserve a possible first byte of a sync word across notify
+                # callbacks. Clearing it here loses the frame.
+                keep = self.buf[-1:] if self.buf.endswith(b"\x55") else b""
+                self.buf[:] = keep
+                return None
+            if pos:
+                del self.buf[:pos]
+            if len(self.buf) < 4:
+                return None
+            size = self.buf[3]
+            total = size + 7
+            if len(self.buf) < total:
+                return None
+            raw = bytes(self.buf[:total])
+            cmd, data, crc = raw[2], raw[4:4 + size], raw[4 + size]
+            check = cmd ^ size
+            for b in data:
+                check ^= b
+            if crc == check and raw[-2:] == b"\xaa\xaa":
+                del self.buf[:total]
+                return cmd, data
+            # Bad candidate: advance one byte and search again. This allows
+            # recovery if a corrupt frame precedes a valid one.
+            del self.buf[0]
+
+    async def connect(self):
+        """One scan + connect + handshake attempt. Raises PrinterUnreachable."""
+        from bleak import BleakClient, BleakScanner
+
+        # Resolve the MAC with a fresh BLE scan first. Passing the resulting
+        # BLEDevice to BleakClient avoids relying on a stale BlueZ cache entry.
+        try:
+            device = await BleakScanner.find_device_by_address(self.address, timeout=SCAN_TIMEOUT)
+        except Exception as exc:
+            raise PrinterUnreachable(f"BLE scan failed ({type(exc).__name__}: {exc})") from exc
+        if device is None:
+            raise PrinterUnreachable("not found (asleep, off, out of range, or connected to another device "
+                                     "such as the phone app)")
+
+        try:
+            self.client = BleakClient(device, timeout=20.0, disconnected_callback=self.on_disconnect)
+            await self.client.connect()
+            if not self.client.is_connected:
+                raise PrinterUnreachable("BLE connection did not establish")
+            service = self.client.services.get_service(SERVICE_UUID)
+            if service is None:
+                raise PrinterUnreachable(f"device does not expose the NIIMBOT BLE service {SERVICE_UUID}")
+            self.char = service.get_characteristic(CHAR_UUID)
+            if self.char is None:
+                raise PrinterUnreachable(f"NIIMBOT BLE characteristic {CHAR_UUID} not found")
+            await self.client.start_notify(self.char, self.notification)
+        except PrinterUnreachable:
+            raise
+        except Exception as exc:
+            raise PrinterUnreachable(f"BLE connection failed ({type(exc).__name__}: {exc})") from exc
+        await self.wait_for_mtu()
+
+        try:
+            # NIIMBOT BLE requires a leading raw 0x03 before the framed Connect request.
+            await self.write(b"\x03" + packet(0xC1, b"\x01"))
+            await self.expect(0xC2, 4.0)
+            # B1-specific activation handshake. Each exchange is serialized.
+            await self.request(0xA5, b"\x01", 0xB5, 3.0)
+            for sub in (0x08, 0x0B, 0x0D, 0x0A, 0x07, 0x03, 0x0C, 0x09):
+                await self.request(0x40, bytes((sub,)), None, 2.5,
+                                   acceptable=(0x48, 0x4B, 0x4D, 0x4A, 0x47, 0x43, 0x4C, 0x49))
+            await self.request(0xDC, b"\x04", 0xD9, 3.0)
+            model_data = await self.request(0x40, b"\x08", 0x48, 2.5)
+        except ConnectionLost as exc:
+            raise PrinterUnreachable(f"handshake failed ({exc})") from exc
+        model = int.from_bytes(model_data[-2:], "big") if len(model_data) >= 2 else ((model_data[0] << 8) if model_data else 0)
+        if model != 0x1000:
+            raise WrongPrinter(f"Connected printer model id is {model} (0x{model:04X}), not B1 "
+                               "(4096 / 0x1000). Refusing to send B1 print commands.")
+        log("INFO: Connected to NIIMBOT B1 (model 4096, 203 dpi, 384-dot head)")
+
+    def _char_write_limit(self):
+        limit = getattr(self.char, "max_write_without_response_size", 20)
+        return limit if isinstance(limit, int) and limit > 0 else 20
+
+    async def wait_for_mtu(self):
+        """Use the negotiated BLE packet size, not the 20-byte default.
+
+        Right after connecting, Bleak on BlueZ reports 20 bytes until the MTU
+        exchange finishes. At 20 bytes every 61-byte image row is split into 4
+        paced writes, so the B1 (which prints while it receives) gets its rows
+        about 4x slower than from the NIIMBOT reference client. Wait briefly
+        for the real size; on old BlueZ ask Bleak for the MTU directly.
+        """
+        loop = asyncio.get_running_loop()
+        end = loop.time() + 2.0
+        while self._char_write_limit() <= 20 and loop.time() < end:
+            await asyncio.sleep(0.1)
+        self.write_limit = self._char_write_limit()
+        if self.write_limit <= 20:
+            acquire = getattr(getattr(self.client, "_backend", None), "_acquire_mtu", None)
+            if acquire is not None:
+                try:
+                    await asyncio.wait_for(acquire(), 3.0)
+                    mtu = getattr(self.client, "mtu_size", 23)
+                    if isinstance(mtu, int) and mtu - 3 > self.write_limit:
+                        self.write_limit = mtu - 3
+                except Exception as exc:
+                    log(f"DEBUG: could not read the BLE MTU ({type(exc).__name__}: {exc})")
+        log(f"DEBUG: BLE write size {self.write_limit} bytes"
+            + (" (image rows are split into several writes)" if self.write_limit < 61 else ""))
+
+    async def write(self, data):
+        if self.disconnected or self.client is None:
+            raise ConnectionLost("BLE link lost")
+        # A B1 is write-without-response only. Use the negotiated payload limit
+        # (wait_for_mtu); the B1 characteristic is a byte stream, so long frames
+        # are split at that limit and reassembled by the printer's parser.
+        limit = self.write_limit or self._char_write_limit()
+        for offset in range(0, len(data), limit):
+            try:
+                await self.client.write_gatt_char(self.char, data[offset:offset+limit], response=False)
+            except Exception as exc:
+                raise ConnectionLost(f"BLE write failed ({type(exc).__name__}: {exc})") from exc
+            await asyncio.sleep(0.010)
+
+    async def expect(self, expected, timeout=2.0, acceptable=None):
+        end = asyncio.get_running_loop().time() + timeout
+        acceptable = set(acceptable or (expected,))
+
+        def take_matching_packet():
+            while True:
+                packet_data = self.pop_packet()
+                if packet_data is None:
+                    return None
+                cmd, data = packet_data
+                if cmd == 0xDB:
+                    raise PrinterError(data[0] if data else None)
+                if cmd in acceptable:
+                    return data
+                # Ignore unsolicited or unrelated packets while awaiting our response.
+
+        while asyncio.get_running_loop().time() < end:
+            result = take_matching_packet()
+            if result is not None:
+                return result
+
+            # Clear then re-check before sleeping. This closes the race where a
+            # notification arrives just after pop_packet() but before clear().
+            self.event.clear()
+            result = take_matching_packet()
+            if result is not None:
+                return result
+            if self.disconnected:
+                raise ConnectionLost("BLE link lost")
+
+            remaining = end - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                break
+            try:
+                await asyncio.wait_for(self.event.wait(), min(remaining, 0.25))
+            except asyncio.TimeoutError:
+                pass
+
+        if self.disconnected:
+            raise ConnectionLost("BLE link lost")
+        raise ConnectionLost(
+            f"no BLE response for {', '.join(hex(x) for x in acceptable)} within {timeout:g} s; "
+            f"received buffer={self.buf.hex() or '(empty)'}"
+        )
+
+    async def request(self, cmd, data, response, timeout=2.0, acceptable=None):
+        await self.write(packet(cmd, data))
+        if response is None:
+            return await self.expect(0, timeout, acceptable=acceptable)
+        return await self.expect(response, timeout)
+
+    async def send_oneway(self, cmd, data):
+        await self.write(packet(cmd, data))
+
+    async def try_set_speed(self, speed):
+        """Print speed 1 (slow) .. 3 (fast), command 0x22. Optional: firmware
+        that ignores or rejects it just keeps its own speed; the job goes on."""
+        try:
+            await self.request(0x22, bytes((speed,)), 0x32, 2.0)
+            log(f"DEBUG: print speed set to {speed}")
+        except PrinterError as exc:
+            log(f"WARNING: the printer did not accept print speed {speed} ({exc}); continuing")
+        except ConnectionLost:
+            if self.disconnected:
+                raise
+            log(f"WARNING: no answer to print speed {speed}; continuing with the printer's own speed")
+
+    async def print_job(self, groups, density, label_type, on_progress, speed=0, fast=True):
+        """Print every (rows, quantity) group in ONE B1 print task.
+
+        The task is opened once with the total number of physical labels, each
+        distinct page is sent once with its copy count (as the NIIMBOT
+        reference protocol does for the B1), and the task is closed once
+        after the last label is out. on_progress(n) is called whenever the
+        printer reports n labels of this task printed. speed 0 = leave the
+        printer's speed alone.
+        """
+        self.fast = fast
+        total = sum(quantity for _, quantity in groups)
+        if not 1 <= total <= 0xFFFF:
+            raise ValueError(f"Job has {total} labels; the B1 print task supports 1..65535")
+        await self.request(0x21, bytes((density,)), 0x31)
+        if speed:
+            await self.try_set_speed(speed)
+        await self.request(0x23, bytes((label_type,)), 0x33)
+        # PrintStart (7 bytes): total physical labels of the task (u16),
+        # 4 reserved bytes, page color 0 (single color).
+        start = struct.pack(">H", total) + b"\x00" * 5
+        await self.request(0x01, start, 0x02, 4.0)
+        self.task_open = True
+        self.submitted = 0
+        # Rows of labels already handed to the printer in this task. The B1 may
+        # answer a page command only once it has room, i.e. after printing what
+        # is queued (e.g. the first N-1 copies on continuous paper), so the wait
+        # grows with the queue instead of a fixed few seconds.
+        queued_rows = 0
+        for index, (rows, quantity) in enumerate(groups, 1):
+            log(f"DEBUG: sending page {index}/{len(groups)} ({len(rows)} rows) x{quantity}")
+            wait = 4.0 + queued_rows / QUEUED_ROWS_PER_S
+            await self.request(0x03, b"\x01", 0x04, wait)
+            await self.request(0x13, struct.pack(">HHH", len(rows), HEAD, quantity), 0x14, wait)
+            await self.send_rows(rows)
+            queued_rows += len(rows) * quantity
+            await self.request(0xE3, b"\x01", 0xE4, 12.0 + queued_rows / QUEUED_ROWS_PER_S)
+            self.submitted += quantity
+        await self.wait_finished(total, on_progress)
+        await self.request(0xF3, b"\x01", 0xF4, 6.0)
+        self.task_open = False
+
+    async def send_rows(self, rows):
+        frames = []
+        y = 0
+        while y < len(rows):
+            row = rows[y]
+            run = 1
+            while getattr(self, "row_compression", True) and y + run < len(rows) and run < 200 and rows[y + run] == row:
+                run += 1
+            if not any(row):
+                frames.append(packet(0x84, struct.pack(">HB", y, run)))
+            else:
+                frames.append(packet(0x85, bitmap_row_packet(y, run, row)))
+            y += run
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        if self.fast:
+            # Filled writes: ~4x the rows per second of one frame per write
+            # (Compatible, ~80 rows/s at the 10 ms pacing), so the image
+            # reaches the printer well before it is printed.
+            writes = pack_frames(frames, self.write_limit or self._char_write_limit())
+        else:
+            writes = frames
+        for data in writes:
+            await self.write(data)
+        elapsed = max(loop.time() - started, 1e-3)
+        log(f"DEBUG: page data: {len(rows)} rows in {len(frames)} packets, {len(writes)} BLE writes, "
+            f"{elapsed:.2f} s ({len(rows) / elapsed:.0f} rows/s, {'fast' if self.fast else 'compatible'} transfer)")
+
+    async def wait_finished(self, total, on_progress, idle_means_done=True):
+        """Poll B3 print status until all `total` labels of the task are out.
+
+        Primary rule: the B3 page counter reaches `total` and print and feed
+        progress are at 100% (as the B1 firmware tools do; the counter alone
+        can run ahead of the paper).
+        Fallback for firmware whose counter counts logical pages rather than
+        physical copies: print and feed progress both at 100% and the status
+        unchanged for IDLE_DONE seconds, i.e. the printer went idle. If the
+        status stops changing for STALL_TIMEOUT seconds otherwise, the printer
+        is stuck: PrinterStalled lets the caller reconnect and resume.
+        With idle_means_done=False (a task the printer only partly received)
+        going idle just ends the wait without counting the missing labels as
+        printed. Returns the last page counter.
+        """
+        loop = asyncio.get_running_loop()
+        last_key = None
+        last_change = loop.time()
+        last_status_log = 0.0
+        reported = 0
+        while True:
+            # A busy printer may miss one status request; only a link loss or
+            # three silent requests in a row count as a lost connection.
+            for attempt in range(3):
+                try:
+                    status = await self.request(0xA3, b"\x01", 0xB3, 2.5)
+                    break
+                except ConnectionLost:
+                    if self.disconnected or attempt == 2:
+                        raise
+                    log("DEBUG: no answer to a print status request; asking again")
+            now = loop.time()
+            if len(status) >= 4:
+                completed_pages = int.from_bytes(status[:2], "big")
+                progress, feed_progress = status[2], status[3]
+                key = (completed_pages, progress, feed_progress)
+                if key != last_key:
+                    last_key, last_change = key, now
+                if completed_pages > reported:
+                    reported = min(completed_pages, total)
+                    on_progress(reported)
+                summary = (f"pages={completed_pages}/{total}, print={progress}%, "
+                           f"feed={feed_progress}% (raw={status.hex()})")
+                if completed_pages >= total and (
+                        (progress >= 100 and feed_progress >= 100) or now - last_change >= IDLE_DONE):
+                    # Counter AND print/feed at 100%: closing the task while the
+                    # last label is still printing makes the B1 stop and feed
+                    # out (its PrintEnd wins over rows not yet printed). A
+                    # firmware that never reports 100/100 is accepted once its
+                    # status has stopped changing.
+                    log(f"DEBUG: print complete; {summary}")
+                    on_progress(total)
+                    return completed_pages
+                if progress >= 100 and feed_progress >= 100 and now - last_change >= IDLE_DONE:
+                    if not idle_means_done:
+                        log(f"DEBUG: printer idle; {summary}")
+                        return completed_pages
+                    log(f"DEBUG: print complete (printer idle at 100%, page counter below total); {summary}")
+                    on_progress(total)
+                    return completed_pages
+                if now - last_status_log >= 3.0:
+                    log(f"INFO: Printing label {min(completed_pages + 1, total)} of {total}")
+                    log(f"DEBUG: waiting for print completion; {summary}")
+                    last_status_log = now
+            else:
+                log(f"DEBUG: short B3 status response: {status.hex() or '(empty)'}")
+            if now - last_change >= STALL_TIMEOUT:
+                raise PrinterStalled(
+                    f"print status stopped changing for {STALL_TIMEOUT:g} s before all {total} label(s) "
+                    f"were reported; last B3 status={status.hex() or '(none)'}"
+                )
+            await asyncio.sleep(0.15)
+
+    async def read_counter(self):
+        """Best-effort read of the B3 page counter (None if unavailable)."""
+        try:
+            status = await self.request(0xA3, b"\x01", 0xB3, 1.5)
+        except (ConnectionLost, PrinterError):
+            return None
+        return int.from_bytes(status[:2], "big") if len(status) >= 4 else None
+
+    async def probe_active_task(self):
+        """After a reconnect: is the printer still printing the interrupted task?
+
+        Returns (active, counter). Two B3 samples ~0.8 s apart that differ mean
+        it is actively printing. Anything else (no answer, error, identical
+        samples) counts as idle; counter is then the last B3 page counter.
+        """
+        samples = []
+        for i in range(2):
+            try:
+                status = await self.request(0xA3, b"\x01", 0xB3, 1.5)
+            except (ConnectionLost, PrinterError):
+                return False, None
+            if len(status) < 4:
+                return False, None
+            samples.append(bytes(status[:4]))
+            if i == 0:
+                await asyncio.sleep(0.8)
+        return samples[0] != samples[1], int.from_bytes(samples[1][:2], "big")
+
+    async def end_task(self):
+        """Best-effort PrintEnd (closes an open or half-received task)."""
+        try:
+            await self.request(0xF3, b"\x01", 0xF4, 3.0)
+        except (ConnectionLost, PrinterError):
+            pass
+        self.task_open = False
+
+    async def close(self):
+        client, self.client = self.client, None
+        if client is None:
+            return
+        try:
+            if client.is_connected:
+                try:
+                    if self.char: await client.stop_notify(self.char)
+                except Exception:
+                    pass
+                await asyncio.wait_for(client.disconnect(), 10.0)
+        except Exception as exc:
+            log(f"DEBUG: BLE disconnect: {type(exc).__name__}: {exc}")
+
+
+class PreparedRows(list):
+    """PDF-filter output, already calibrated and thresholded."""
+    def __init__(self, rows, nominal, scaled, scale, keep, copies_done):
+        super().__init__(rows)
+        self.nominal, self.scaled = nominal, scaled
+        self.scale, self.keep, self.copies_done = scale, keep, copies_done
+
+
+def read_pbms(stream):
+    pages=[]
+    metadata = None
+    def token():
+        nonlocal metadata
+        while True:
+            c=stream.read(1)
+            if not c: raise ValueError("Unexpected end of PBM header")
+            if c==b"#":
+                comment = stream.readline().strip()
+                if comment.startswith(b"NIIMBOT-PDF-1 "):
+                    fields = comment.split()
+                    if len(fields) != 6 or metadata is not None:
+                        raise ValueError("Invalid NIIMBOT PDF metadata")
+                    nominal, scaled = map(int, fields[1:3])
+                    scale = float(fields[3])
+                    keep, copies_done = map(int, fields[4:6])
+                    if not (1 <= nominal <= 65535 and 1 <= scaled <= 65535 and
+                            25 <= scale <= 150 and keep in (0,1) and copies_done in (0,1) and
+                            scaled == max(1, round(nominal * scale / 100))):
+                        raise ValueError("Invalid NIIMBOT PDF geometry")
+                    metadata = (nominal, scaled, scale, bool(keep), bool(copies_done))
+                continue
+            if c.isspace(): continue
+            buf=bytearray(c)
+            while True:
+                c=stream.read(1)
+                if not c or c.isspace(): break
+                buf.extend(c)
+            return bytes(buf)
+    while True:
+        c=stream.read(1)
+        while c and c.isspace(): c=stream.read(1)
+        if not c: break
+        if c==b"#": stream.readline(); continue
+        if c!=b"P" or stream.read(1)!=b"4": raise ValueError("Expected binary PBM (P4) from CUPS raster filter")
+        metadata = None
+        w,h=int(token()),int(token())
+        if w!=HEAD or h<1 or h>65535: raise ValueError(f"Unsupported raster size {w}x{h}; expected 384px width and 1..65535 rows")
+        rows=[]
+        for _ in range(h):
+            row=stream.read(STRIDE)
+            if len(row)!=STRIDE: raise ValueError("Truncated PBM raster")
+            rows.append(row)
+        if metadata is not None:
+            nominal, scaled, scale, keep, copies_done = metadata
+            if h != (max(nominal, scaled) if keep else scaled):
+                raise ValueError("NIIMBOT PDF height does not match metadata")
+            rows = PreparedRows(rows, *metadata)
+        pages.append(rows)
+    if pages and any(isinstance(r, PreparedRows) != isinstance(pages[0], PreparedRows) for r in pages):
+        raise ValueError("Mixed legacy and calibrated PBM pages")
+    if not pages: raise ValueError("CUPS job contained no raster pages")
+    return pages
+
+
+LABEL_TYPES = {"gap": 1, "blackmark": 2, "continuous": 3, "perforated": 4, "transparent": 5}
+LABEL_TYPE_NAMES = {1: "labels with gaps", 2: "black-mark labels", 3: "continuous paper",
+                    4: "perforated labels", 5: "transparent labels"}
+CONTINUOUS = 3
+# Codes a B1 that still enforces the roll's RFID tag answers to a paper type
+# the roll does not allow.
+TYPE_REFUSED_CODES = {0x11, 0x20, 0x21}
+DOTS_PER_MM = 203 / 25.4
+BLANK_ROW = bytes(STRIDE)
+START_FEED_DEFAULT_MM = 5.0  # continuous paper: blank before the first label
+START_FEED_MAX_MM = 20.0
+LENGTH_SCALE_DEFAULT = 100.0  # Gap default; continuous fallback is 50%
+CONTENT_MARGIN_MM = 1.0
+OPTION_NAMES = ("Density", "LabelType", "ContinuousLength", "LengthScale", "PrintSpeed",
+                "LengthMode", "BleTransfer", "StartFeed", "RowCompression")
+LENGTH_SCALE_MIN, LENGTH_SCALE_MAX = 25, 150
+
+
+@dataclass(frozen=True)
+class Settings:
+    density: int = 3                       # 1..5
+    label_type: int = 1                    # LABEL_TYPES value
+    trim: bool = False                     # continuous paper: fit length to the content
+    length_scale: float = LENGTH_SCALE_DEFAULT   # percent, 25..150 (applied once)
+    speed: int = 0                         # 1..3, 0 = printer default (not sent)
+    length_keep: bool = True               # LengthMode=Keep: page length kept when compressing
+    fast_transfer: bool = True             # BleTransfer=Fast
+    start_feed_mm: float = START_FEED_DEFAULT_MM   # continuous paper: blank before the first label
+    row_compression: bool = True
+
+
+def ppd_defaults(path):
+    """Defaults of the driver's own options in the queue's PPD (CUPS sets $PPD).
+
+    CUPS passes only the options sent with the job in argv[5]; defaults set
+    for the queue (lpadmin -p QUEUE -o Density=4) live in its PPD.
+    """
+    found = {}
+    if not path:
+        return found
+    pattern = re.compile(r"\*Default(" + "|".join(OPTION_NAMES) + r"):\s*(\S+)")
+    try:
+        with open(path, encoding="latin-1") as f:
+            for line in f:
+                m = pattern.match(line)
+                if m:
+                    found[m.group(1)] = m.group(2)
+    except OSError:
+        pass
+    return found
+
+
+def parse_settings(opts, defaults=None):
+    """Job options (argv[5]) win over the queue's PPD defaults; bad values fall back."""
+    defaults = defaults or {}
+
+    def option(name, pattern):
+        m = re.search(r"(?:^|[\s,])" + name + r"=(" + pattern + r")", opts, re.I)
+        return m.group(1) if m else defaults.get(name)
+
+    def number(name, low, high, fallback):
+        value = option(name, r"-?[0-9]+(?:\.[0-9]+)?")
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return fallback
+        return value if low <= value <= high else fallback
+
+    density = int(number("Density", 1, 5, 3))
+    label_type = LABEL_TYPES.get((option("LabelType", r"[A-Za-z0-9]+") or "gap").lower(), 1)
+    start_feed = number("StartFeed", 0, START_FEED_MAX_MM, START_FEED_DEFAULT_MM)
+    trim = (option("ContinuousLength", r"[A-Za-z]+") or "page").lower() == "content"
+    scale = number("LengthScale", LENGTH_SCALE_MIN, LENGTH_SCALE_MAX, 50.0 if label_type == 3 else LENGTH_SCALE_DEFAULT)
+    speed = int(number("PrintSpeed", 1, 3, 0))
+    keep = (option("LengthMode", r"[A-Za-z]+") or "keep").lower() != "shorten"
+    fast = (option("BleTransfer", r"[A-Za-z]+") or "fast").lower() != "compatible"
+    return Settings(density, label_type, trim, scale, speed, keep, fast, start_feed, True)
+
+
+def parse_options(opts, defaults=None):
+    """(density, label_type) — kept for callers of the 0.2.7 interface."""
+    settings = parse_settings(opts, defaults)
+    return settings.density, settings.label_type
+
+
+def scale_length(rows, percent):
+    """Rescale a page along the feed direction (nearest row).
+
+    LengthScale compensates a printer whose paper feed does not match its
+    203 dpi dot pitch: a B1 that prints 10% long needs ~91%. 100 = unchanged.
+    (prepare_pages decides whether the page keeps its length.)
+    """
+    if abs(percent - 100.0) < 1e-9:
+        return rows
+    h = len(rows)
+    n = max(1, round(h * percent / 100.0))
+    if n >= h:          # longer: repeat rows (nearest row)
+        return [rows[min(h - 1, (2 * i + 1) * h // (2 * n))] for i in range(n)]
+    # Shorter: each output row combines (OR) the source rows it covers, so a
+    # thin line or text stroke is never dropped (nearest-row sampling would
+    # delete every third row at 67%).
+    out = []
+    for i in range(n):
+        a = i * h // n
+        b = max(a + 1, (i + 1) * h // n)
+        if b - a == 1 or all(r == rows[a] for r in rows[a + 1:b]):
+            out.append(rows[a])
+        else:
+            merged = 0
+            for r in rows[a:b]:
+                merged |= int.from_bytes(r, "big")
+            out.append(merged.to_bytes(len(rows[a]), "big"))
+    return out
+
+
+def trim_blank(rows, margin_rows):
+    """Continuous paper, "fit content": drop blank rows above and below the
+    content, keeping up to margin_rows of the original blank on each side."""
+    first = next((i for i, row in enumerate(rows) if any(row)), None)
+    if first is None:
+        return [BLANK_ROW] * max(1, margin_rows)
+    last = next(i for i in range(len(rows) - 1, -1, -1) if any(rows[i]))
+    return rows[max(0, first - margin_rows):min(len(rows), last + 1 + margin_rows)]
+
+
+def trim_pages(pages, settings):
+    """Continuous paper with ContinuousLength=Content: fit each page to its content."""
+    if pages and isinstance(pages[0], PreparedRows):
+        return pages
+    if settings.label_type == CONTINUOUS and settings.trim:
+        margin = round(CONTENT_MARGIN_MM * DOTS_PER_MM)
+        pages = [trim_blank(rows, margin) for rows in pages]
+    return pages
+
+
+def prepare_pages(pages, settings):
+    """Per-page length handling (trim, then length correction)."""
+    pages = trim_pages(pages, settings)
+    if pages and isinstance(pages[0], PreparedRows):
+        return pages
+    if settings.length_scale != 100.0:
+        pages = [fit_length(rows, settings) for rows in pages]
+    return pages
+
+
+def fit_groups(groups, settings):
+    """Length correction of every label; identical pages stay one object."""
+    if not groups or isinstance(groups[0][0], PreparedRows) or settings.length_scale == 100.0:
+        return groups
+    fitted = {}
+    out = []
+    for rows, quantity in groups:
+        if id(rows) not in fitted:
+            fitted[id(rows)] = (rows, fit_length(rows, settings))
+        out.append((fitted[id(rows)][1], quantity))
+    return out
+
+
+def plan_job(pages, copies, from_file, settings):
+    """Raster pages -> the job's labels [(rows, quantity)], as designed."""
+    if pages and isinstance(pages[0], PreparedRows) and all(p.copies_done for p in pages):
+        # pdftopdf marker supplied: filter has materialized remaining copies.
+        # A manually supplied raw PBM file still follows raw-file convention.
+        return plan_labels(pages, copies if from_file else 1, from_file)
+    return plan_labels(trim_pages(pages, settings), copies, from_file)
+
+
+def prepare_task(groups, settings):
+    """Labels of one B1 print task -> what is sent to the printer.
+
+    On continuous paper StartFeed is added before the task's first label as
+    designed (real millimetres): the B1 pulls the paper back at the start of
+    every print task, including one that resumes a job. Then the length
+    correction (LengthScale, exactly once) maps every label to the printer's
+    paper movement.
+    """
+    if groups and isinstance(groups[0][0], PreparedRows):
+        if settings.label_type != CONTINUOUS:
+            return groups
+        rows, quantity = groups[0]
+        start = min(feed_rows(settings.start_feed_mm), 65535 - len(rows))
+        if start <= 0:
+            return groups
+        # The raster is already calibrated. Add only blank rows; do not
+        # resample ink or the existing padding, even on a resumed task.
+        n = max(1, round((rows.nominal + start) * rows.scale / 100))
+        prefix = n - rows.scaled
+        final = max(rows.nominal + start, n) if rows.keep else n
+        if final > 65535:
+            raise ValueError("Calibrated start feed exceeds 65535 rows")
+        first = [BLANK_ROW] * prefix + list(rows[:rows.scaled])
+        first += [BLANK_ROW] * (final - len(first))
+        return [(first, 1)] + ([(rows, quantity - 1)] if quantity > 1 else []) + list(groups[1:])
+    if settings.label_type == CONTINUOUS:
+        groups = add_start_feed(groups, feed_rows(settings.start_feed_mm))
+    return fit_groups(groups, settings)
+
+
+def build_groups(pages, copies, from_file, settings):
+    """Raster pages -> [(rows, quantity)] of a whole job, ready to print."""
+    return prepare_task(plan_job(pages, copies, from_file, settings), settings)
+
+
+def fit_length(rows, settings):
+    """Apply LengthScale to one page.
+
+    LengthMode=Keep (printer stops at the label length, so a stretched print
+    loses its end): the image is compressed and the page keeps its number of
+    rows, padded with blank rows the printer never reaches. LengthMode=Shorten
+    (printer prints every row it gets): the page itself gets shorter. A scale
+    above 100 always makes the page longer.
+    """
+    scaled = scale_length(rows, settings.length_scale)
+    if settings.length_keep and len(scaled) < len(rows):
+        scaled = scaled + [BLANK_ROW] * (len(rows) - len(scaled))
+    return scaled
+
+
+def feed_rows(mm):
+    """Rows of the designed page (203 dpi) for a feed of 0..20 mm."""
+    return round(max(0.0, min(START_FEED_MAX_MM, mm)) * DOTS_PER_MM)
+
+
+def add_start_feed(groups, start_rows):
+    """Continuous paper: blank rows before the FIRST label of the job only.
+
+    The B1 pulls the paper back before a print task further than its tear
+    bar, so the first millimetres of a job are printed before the paper
+    reaches the head; the blank rows move the print onto the paper. The image
+    itself is not changed and the labels after the first stay back to back,
+    so the first copy becomes its own page in the same print task.
+    """
+    groups = list(groups)
+    if not groups or start_rows <= 0:
+        return groups
+    rows, quantity = groups[0]
+    first = [BLANK_ROW] * min(start_rows, 0xFFFF - len(rows)) + rows
+    return [(first, 1)] + ([(rows, quantity - 1)] if quantity > 1 else []) + groups[1:]
+
+
+def parse_copies(value):
+    try:
+        # CUPS allows up to 9999 copies (MaxCopies default); the old cap of
+        # 999 silently printed fewer labels than requested on raw jobs.
+        return max(1, min(9999, int(value or "1")))
+    except ValueError:
+        return 1
+
+
+def plan_labels(pages, copies, from_file):
+    """Return [(rows, quantity), ...]: exactly the labels that must come out.
+
+    CUPS convention (backend(7), stock socket/usb backends): when the backend
+    reads a filtered job from stdin, the filters have produced the copies and
+    argv[4] must not be applied again (doing so printed copies*copies labels
+    up to 0.2.5). Only a raw job (file in argv[6]) needs the backend to make
+    the copies.
+
+    Safety net: if a filtered job's page count cannot be the result of CUPS
+    copy generation (not a multiple of the copy count, e.g. 1 page for 5
+    copies), the filters evidently did not make the copies, so we make them.
+
+    Identical consecutive pages (the usual result of N copies of one label)
+    are merged into one page with a hardware copy count, so the bitmap goes
+    over BLE once and the printer feeds the copies back to back.
+    """
+    if copies > 1 and (from_file or len(pages) % copies != 0):
+        pages = pages * copies  # collated: the whole document, `copies` times
+    groups = []
+    for rows in pages:
+        if groups and groups[-1][1] < 0xFFFF and groups[-1][0] == rows and (not isinstance(rows, PreparedRows) or
+                (groups[-1][0].nominal, groups[-1][0].scaled, groups[-1][0].scale, groups[-1][0].keep) ==
+                (rows.nominal, rows.scaled, rows.scale, rows.keep)):
+            groups[-1][1] += 1
+        else:
+            groups.append([rows, 1])
+    return [(rows, quantity) for rows, quantity in groups]
+
+
+def skip_labels(groups, count):
+    """Drop the first `count` labels (already printed) from a job plan."""
+    out = []
+    for rows, quantity in groups:
+        if count >= quantity:
+            count -= quantity
+            continue
+        out.append((rows, quantity - count))
+        count = 0
+    return out
+
+
+class JobProgress:
+    """Labels of a CUPS job already confirmed printed, kept on disk.
+
+    Survives reconnects and CUPS restarts of the same job, so they resume
+    instead of reprinting. Keyed by job id and a digest of the job content.
+    Files live in CUPS' TempDir (TMPDIR) and are removed when the job ends.
+    """
+    MAX_AGE = 7 * 24 * 3600
+
+    def __init__(self, job_id, address, groups):
+        digest = hashlib.sha256(address.encode())
+        for rows, quantity in groups:
+            digest.update(struct.pack(">IH", len(rows), quantity))
+            digest.update(b"".join(rows))
+        self.directory = os.environ.get("TMPDIR") or tempfile.gettempdir()
+        safe_id = re.sub(r"[^0-9A-Za-z_-]", "_", str(job_id))[:32] or "0"
+        self.path = os.path.join(self.directory, f"niimbotble-job{safe_id}-{digest.hexdigest()[:16]}.json")
+        self.done = self._load()
+
+    def _load(self):
+        try:
+            with open(self.path) as f:
+                return max(0, int(json.load(f).get("done", 0)))
+        except (OSError, ValueError, TypeError, AttributeError):
+            return 0
+
+    def save(self, done):
+        self.done = done
+        tmp = f"{self.path}.{os.getpid()}.tmp"
+        try:
+            with open(tmp, "w") as f:
+                json.dump({"done": done, "updated": int(time.time())}, f)
+            os.replace(tmp, self.path)
+        except OSError as exc:
+            log(f"DEBUG: cannot save job progress to {self.path}: {exc}")
+
+    def clear(self):
+        try:
+            os.remove(self.path)
+        except OSError:
+            pass
+
+    def cleanup_old(self):
+        try:
+            now = time.time()
+            for name in os.listdir(self.directory):
+                if name.startswith("niimbotble-job") and (name.endswith(".json") or name.endswith(".tmp")):
+                    path = os.path.join(self.directory, name)
+                    if now - os.path.getmtime(path) > self.MAX_AGE:
+                        os.remove(path)
+        except OSError:
+            pass
+
+
+async def wait_for_printer(address, deadline, reason):
+    """Rescan until the printer accepts a BLE connection; return it connected."""
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    attempt = 0
+    cups_state("+connecting-to-device")
+    log(f"INFO: Connecting to the printer ({reason})")
+    try:
+        while True:
+            attempt += 1
+            printer = B1BLE(address)
+            try:
+                await printer.connect()
+            except (PrinterUnreachable, PrinterError) as exc:
+                await printer.close()
+                if isinstance(exc, PrinterError):
+                    if exc.cancelled or exc.fatal:
+                        raise
+                    # e.g. cover open reported right at connection time.
+                    cups_state(f"+{STATE_REASON.get(exc.code, 'other-error')}")
+                    detail, pause = f"printer reports: {exc.text}", ERROR_PAUSE
+                else:
+                    detail = str(exc)
+                    pause = SCAN_PAUSE if loop.time() - started < 120 else SCAN_PAUSE_LONG
+                now = loop.time()
+                if now >= deadline:
+                    raise GiveBack(f"printer {address} still unreachable: {detail}") from exc
+                log(f"INFO: Waiting for printer ({reason}): {detail}; rescanning (attempt {attempt})")
+                await asyncio.sleep(min(pause, deadline - now))
+                continue
+            except BaseException:
+                await printer.close()
+                raise
+            if attempt > 1:
+                log(f"INFO: Printer is reachable again (connected after {attempt} scans)")
+            return printer
+    finally:
+        cups_state("-connecting-to-device")
+
+
+async def run_job(address, groups, density, label_type, progress, speed=0, fast=True, prepare=None, row_compression=True):
+    """Print `groups` (the job's labels as designed); `prepare` turns the labels
+    of each print task into printer data (start feed, length correction)."""
+    prepare = prepare or (lambda g: g)
+    loop = asyncio.get_running_loop()
+    total = sum(quantity for _, quantity in groups)
+    done = min(progress.done, total)
+    if done:
+        log(f"INFO: Resuming job: {done} of {total} label(s) were already printed in an earlier attempt")
+    deadline = loop.time() + WAIT_WINDOW
+    interrupted = None       # (base, task_total, submitted) of a task cut off by a link loss
+    reason = "printer not connected"
+    data_errors = 0
+
+    while done < total:
+        printer = await wait_for_printer(address, deadline, reason)
+        printer.row_compression = row_compression
+        pause = 0.0
+        try:
+            if interrupted:
+                base, task_total, submitted = interrupted
+                active, counter = await printer.probe_active_task()
+                if not active and counter and counter <= task_total and base + counter > done:
+                    # The printer still holds the interrupted task's counter:
+                    # labels finished just before the link dropped.
+                    log(f"DEBUG: printer counter after reconnect: {counter} of {task_total} label(s) of the "
+                        "interrupted task were printed")
+                    done = base + counter
+                    progress.save(done)
+                if active:
+                    log("INFO: The printer kept printing during the disconnection; waiting for it to finish")
+                    whole = submitted >= task_total
+
+                    def on_old_progress(pages, base=base, task_total=task_total):
+                        nonlocal done, deadline
+                        new = base + min(pages, task_total)
+                        if new > done:
+                            done = new
+                            progress.save(done)
+                            deadline = loop.time() + WAIT_WINDOW
+
+                    counter = await printer.wait_finished(task_total, on_old_progress, idle_means_done=whole)
+                    if not whole:
+                        # Only part of the task reached the printer before the
+                        # link was lost: it printed that part; send the rest again.
+                        printed = base + max(submitted, min(counter or 0, task_total))
+                        if printed > done:
+                            done = printed
+                            progress.save(done)
+                        log(f"INFO: {done} of {total} label(s) printed; sending the rest of the job")
+                interrupted = None
+                # Clear whatever half-received task the printer may still hold.
+                await printer.end_task()
+                if done >= total:
+                    break       # the link dropped as the last label came out
+
+            remaining = prepare(skip_labels(groups, done))
+            base, task_total = done, total - done
+
+            def on_progress(pages, base=base, task_total=task_total):
+                nonlocal done, deadline
+                new = base + min(pages, task_total)
+                if new > done:
+                    done = new
+                    progress.save(done)
+                    deadline = loop.time() + WAIT_WINDOW
+
+            cups_state("-" + ",".join(OUR_STATE_REASONS[1:]))
+            try:
+                await printer.print_job(remaining, density, label_type, on_progress, speed, fast)
+            except (ConnectionLost, PrinterError) as exc:
+                if printer.task_open and not printer.disconnected:
+                    # Still connected (printer error or stalled status): read the
+                    # counter once more, a label may have finished since the last poll.
+                    counter = await printer.read_counter()
+                    if counter:
+                        on_progress(counter)
+                if isinstance(exc, ConnectionLost) and printer.task_open:
+                    interrupted = (base, task_total, printer.submitted)
+                raise
+            done = total
+        except ConnectionLost as exc:
+            log(f"WARNING: Connection to the printer lost after {done} of {total} label(s): {exc}")
+            log("INFO: Connection lost; rescanning to reconnect and resume the job")
+            reason = "reconnecting after the connection was lost"
+            if loop.time() >= deadline:
+                raise GiveBack(f"connection not recovered: {exc}") from exc
+        except PrinterError as exc:
+            if exc.cancelled or exc.fatal:
+                raise
+            if exc.code in DATA_CODES:
+                data_errors += 1
+                if data_errors >= DATA_ERROR_LIMIT:
+                    raise
+            cups_state(f"+{STATE_REASON.get(exc.code, 'other-error')}")
+            log(f"WARNING: {exc} after {done} of {total} label(s)")
+            log(f"INFO: Printer reports: {exc.text}. Fix it on the printer; the job resumes automatically")
+            reason = f"printer reported: {exc.text}"
+            if loop.time() >= deadline:
+                raise GiveBack(str(exc)) from exc
+            pause = ERROR_PAUSE
+        finally:
+            if printer.task_open and not printer.disconnected:
+                await printer.end_task()
+            await printer.close()
+        if pause and done < total:
+            await asyncio.sleep(min(pause, max(0.0, deadline - loop.time())))
+
+    progress.clear()
+
+
+async def job_main(address, groups, density, label_type, progress, speed=0, fast=True, prepare=None, row_compression=True):
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    terminated = False
+
+    def on_sigterm():
+        nonlocal terminated
+        if not terminated:
+            terminated = True
+            log("INFO: Job cancelled; closing the printer connection")
+            task.cancel()
+
+    try:
+        loop.add_signal_handler(signal.SIGTERM, on_sigterm)
+    except (NotImplementedError, RuntimeError):
+        pass
+    try:
+        await run_job(address, groups, density, label_type, progress, speed, fast, prepare, row_compression)
+    except asyncio.CancelledError:
+        if terminated:
+            raise JobCancelled() from None
+        raise
+
+
+def main():
+    if len(sys.argv)==1 or sys.argv[1] in ("--help","-h"):
+        return asyncio.run(discover())
+    uri=os.environ.get("DEVICE_URI", "")
+    m=re.match(r"^niimbotble://([0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5})/?$", uri)
+    if not m:
+        log(f"ERROR: invalid DEVICE_URI {uri!r}; expected niimbotble://AA-BB-CC-DD-EE-FF (hyphens) or AA:BB:CC:DD:EE:FF")
+        return CUPS_BACKEND_STOP
+    # Use hyphens in CUPS device URIs: colons in the authority are rejected by
+    # CUPS URI parsing. Convert back to the colon form expected by Bleak/BlueZ.
+    address = m.group(1).replace("-", ":").upper()
+    if len(sys.argv) not in (6, 7):
+        log("ERROR: usage: niimbotble job-id user title copies options [file]")
+        return CUPS_BACKEND_FAILED
+    copies=parse_copies(sys.argv[4])
+    settings=parse_settings(sys.argv[5], ppd_defaults(os.environ.get("PPD")))
+    density,label_type=settings.density,settings.label_type
+    from_file=len(sys.argv)>6 and sys.argv[6] not in ("","-")
+    try:
+        src=open(sys.argv[6],"rb") if from_file else sys.stdin.buffer
+        try:
+            pages=read_pbms(src)
+        finally:
+            if src is not sys.stdin.buffer: src.close()
+    except (OSError, ValueError) as e:
+        log(f"ERROR: Cannot read the print data: {e}")
+        return CUPS_BACKEND_CANCEL
+    received=len(pages)
+    log("INFO: PDF-first calibrated bitmap; no backend resampling" if isinstance(pages[0], PreparedRows)
+        else "INFO: legacy raster fallback; backend length correction active")
+    log(f"INFO: row compression {'on' if settings.row_compression else 'off'}")
+    groups=plan_job(pages, copies, from_file, settings)
+    total=sum(quantity for _, quantity in groups)
+    if total > 0xFFFF:
+        log(f"ERROR: This job has {total} labels; a B1 print task holds at most 65535. "
+            "Print it in smaller parts (fewer copies or pages).")
+        return CUPS_BACKEND_CANCEL
+    log(f"DEBUG: NIIMBOT B1 BLE job: {received} raster page(s) received, {copies} copies requested "
+        f"({'raw file' if from_file else 'filtered stdin'}) -> {total} label(s) in one print task "
+        f"from {len(groups)} page(s), density {density}, paper {LABEL_TYPE_NAMES.get(label_type)} "
+        f"(type {label_type}), length {settings.length_scale:g}%, "
+        f"speed {settings.speed or 'printer default'}, "
+        f"length mode {'keep' if settings.length_keep else 'shorten'}, "
+        f"{'fast' if settings.fast_transfer else 'compatible'} transfer"
+        + (f", fit content {'on' if settings.trim else 'off'}, start feed {settings.start_feed_mm:g} mm"
+           if label_type == CONTINUOUS else "")
+        + f", address {address}")
+    progress=JobProgress(sys.argv[1], address, prepare_task(groups, settings))
+    progress.cleanup_old()
+    try:
+        asyncio.run(job_main(address, groups, density, label_type, progress, settings.speed,
+                             settings.fast_transfer, lambda g: prepare_task(g, settings), settings.row_compression))
+    except GiveBack as e:
+        # CUPS restarts this job at once (before other jobs); the saved
+        # progress makes it resume, so the job keeps waiting for the printer.
+        log(f"INFO: Still waiting for the printer ({e}); continuing")
+        return CUPS_BACKEND_RETRY_CURRENT
+    except JobCancelled:
+        return CUPS_BACKEND_OK
+    except PrinterError as e:
+        progress.clear()
+        if e.cancelled:
+            log("INFO: Print cancelled on the printer")
+            return CUPS_BACKEND_CANCEL
+        hint = ""
+        if e.code in TYPE_REFUSED_CODES and label_type != 1:
+            hint = (f" The printer refused paper type '{LABEL_TYPE_NAMES.get(label_type)}': a B1 that "
+                    "enforces the roll's RFID tag only accepts the types the tag allows. Continuous "
+                    "or perforated paper needs a B1 that ignores the RFID tag.")
+        log(f"ERROR: {e}. This job cannot be printed with these settings.{hint}")
+        return CUPS_BACKEND_CANCEL
+    except WrongPrinter as e:
+        log(f"ERROR: {e}")
+        return CUPS_BACKEND_FAILED
+    finally:
+        cups_state("-" + ",".join(OUR_STATE_REASONS))
+    log("INFO: Print completed")
+    return CUPS_BACKEND_OK
+
+
+if __name__=="__main__":
+    try: sys.exit(main())
+    except Exception as e: log(f"ERROR: NIIMBOT B1 BLE: {type(e).__name__}: {e}"); sys.exit(CUPS_BACKEND_FAILED)

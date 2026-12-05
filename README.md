@@ -1,34 +1,26 @@
-# NIIMBOT Open Printing
+# NIIMBOT B1 Linux — 1.3.0
 
-Independent drivers and local applications for NIIMBOT thermal printers, initially focused on the B1. The project aims to improve printing quality and interoperability without requiring the official app or a cloud service. It is not affiliated with NIIMBOT.
+## Current release
 
-## Projects
+- Default: 50 × 30 mm Gap, 100% correction.
+- Continuous preset: 50 × 150 mm, 50% correction, 5 mm first feed.
+- PDF-first high-resolution grayscale rendering, adjustable threshold profiles, legacy raster fallback.
+- Custom media, calibration, copies and existing protocol implementation retained.
+- Experimental stroke enhancement and row compression controls removed; internal DPI is automatic up to 1624.
 
-| Branch | Purpose | Version |
-| --- | --- | --- |
-| [Android-app](../../tree/Android-app) | Standalone Android label designer, offline gallery, browser, PDF/image/text printing, BLE and USB OTG, Android print service | 1.2.0 alpha |
-| [USB-driver-linux](../../tree/USB-driver-linux) | Native Linux CUPS driver for USB | 1.3.0 |
-| [Bluetooth-driver-linux](../../tree/Bluetooth-driver-linux) | Native Linux CUPS driver for Bluetooth LE | 1.3.0 |
+See the [driver documentation](bluetooth-ble/README.md) and [installation guide](shared-documentation/installation.md). This branch is independent of the other driver.
 
-Select a branch from the branch dropdown to access its independent source tree, setup instructions and tests. The `main` branch is the project overview, not an application build.
+```bash
+bash bluetooth-ble/scripts/install.sh --no-add-printer
+```
 
-## Media defaults
+Apply the matching media profile using the installed profile command (see driver README). On upgrade, factory Gap 50% defaults migrate to 100%; custom profiles are preserved. If you intentionally used 50% on Gap media, restore that custom calibration manually after migration. Check your user-level CUPS options too. Physical output remains unverified for this release.
 
-| Preset | Size | Media | Length correction | Initial feed |
-| --- | --- | --- | --- | --- |
-| Standard (default) | 50 × 30 mm | Gap | 100% | Not applied |
-| Continuous | 50 × 150 mm | Continuous | 50% | 5 mm |
+## Tests
 
-Custom dimensions and calibration remain available. The B1's physical resolution is 203 DPI, with a 384-dot head (approximately 48 mm printable width). Internal supersampling uses up to 1624 DPI before final grayscale area reduction and single threshold conversion. Select Precise (128), Standard (160), Fine (185, default), or Strong (200). No dithering is added by the PDF-first path. Experimental stroke reinforcement and row-compression controls are disabled; the normal compression protocol remains in place.
+```bash
+python3 -m pytest -q tests/test_pdf_pipeline.py
+(cd bluetooth-ble && python3 -m pytest -q tests/test_copies.py tests/test_packet_parser.py)
+```
 
-## Android label designer
-
-Create custom labels and reusable templates, enable/disable elements, reorder the fixed two-column slots, edit text, wrap titles, set fonts and spacing, save paper presets, and manage the offline gallery. English and Brazilian Portuguese are supported; dark is the default theme. Local JSON backups can be exported or restored. The Android app is an alpha source project, and device tests are needed.
-
-## Contributing
-
-Use the branch for the platform you want to improve. Include model/firmware, OS version, connection mode, media dimensions, rendering profile and a reproducible example when reporting a problem. For translations, copy the English locale file and register a reviewed translation. Please avoid unreviewed machine-translated locale files.
-
-## Status and attribution
-
-This repository template consolidates the previously developed independent driver and app source trees. No manufacturer firmware is included or modified. The Android APK build and physical printing on the new release have not been verified here. CUPS live installation also requires hardware validation. Review upstream attributions and choose a compatible project license before publishing or accepting contributions; this template does not invent a license grant.
+Requires pytest, Pillow and Ghostscript.
