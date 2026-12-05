@@ -1,0 +1,4 @@
+/* The physical label is always white, even in the dark UI. Layout.js supplies a
+   single text-line plan in CSS pixels (96/inch), shared with native rendering. */
+.label-sheet{position:absolute;top:0;left:0;transform-origin:top left;overflow:hidden;background:#fff;color:#000;font-family:Roboto,sans-serif;font-synthesis:none;text-rendering:optimizeLegibility;letter-spacing:normal;box-shadow:0 1px 6px #0004;pointer-events:none;text-align:left;direction:ltr}
+.label-line{position:absolute;white-space:pre;display:block;margin:0;padding:0;color:#000;line-height:1;letter-spacing:normal;font-kerning:normal}

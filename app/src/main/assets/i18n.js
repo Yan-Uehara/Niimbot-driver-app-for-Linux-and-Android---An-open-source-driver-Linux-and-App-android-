@@ -1,0 +1,5 @@
+'use strict';
+let locale='en';
+function t(key,vars={}){const s=(B1Locales[locale]?.strings[key]??B1Locales.en.strings[key]??key);return typeof s==='string'?s.replace(/\{(\w+)\}/g,(_,k)=>String(vars[k]??'')):key;}
+function localize(){document.documentElement.lang=locale;document.querySelectorAll('[data-t]').forEach(e=>{e.textContent=t(e.dataset.t);});document.querySelectorAll('[data-ph]').forEach(e=>{e.placeholder=t(e.dataset.ph);});}
+function nativeMessage(s){const dict=B1Locales[locale]?.strings.nativeMessages||{};if(dict[s])return dict[s];if(locale==='pt-BR'){if(s.startsWith('Printing · reported '))return s.replace('Printing · reported ','Imprimindo · informado ').replace(' / feed ',' / avanço ');if(s.startsWith('Connection lost/unavailable; retrying in 3 seconds: '))return s.replace('Connection lost/unavailable; retrying in 3 seconds: ','Conexão perdida/indisponível; nova tentativa em 3 segundos: ');if(s.startsWith('BLE scan failed: '))return s.replace('BLE scan failed: ','Falha na busca BLE: ');}return s;}
